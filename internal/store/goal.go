@@ -100,6 +100,7 @@ func (s *Store) AcknowledgeDispatch(itemID string, expectedGoal time.Time) (bool
 	if found && goal.Goal != nil && !GoalAllows(goal, item) {
 		return false, nil
 	}
+	item.DispatchAcknowledgedAt = time.Now().UTC()
 	item.Status = models.StatusAgentAcknowledged
 	return true, WriteItem(item, s.itemPath(item))
 }
@@ -121,4 +122,24 @@ func (s *Store) SetGoalPaused(paused bool) error {
 	}
 	goal.Goal.Paused = paused
 	return WriteItem(goal, s.itemPath(goal))
+}
+
+// ClearDispatchAcknowledgment discards timing for a dispatch that has ended.
+// A posted reply has already consumed it; failed runs must not lend their
+// acknowledgment time to a later manually posted reply.
+func (s *Store) ClearDispatchAcknowledgment(itemID string) error {
+	unlock, err := s.lockItems()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	item, err := s.GetItem(itemID)
+	if err != nil {
+		return err
+	}
+	if item.DispatchAcknowledgedAt.IsZero() {
+		return nil
+	}
+	item.DispatchAcknowledgedAt = time.Time{}
+	return WriteItem(item, s.itemPath(item))
 }

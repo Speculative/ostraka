@@ -100,9 +100,19 @@ func NormalizeStatus(status Status) Status {
 }
 
 type Turn struct {
-	Actor     Actor
-	Timestamp time.Time
-	Content   string
+	AcknowledgedAt time.Time
+	Actor          Actor
+	Timestamp      time.Time
+	Content        string
+}
+
+// ConversationTime places a reply at the point its dispatch saw the conversation.
+// Timestamp remains the posting/completion time and the stable turn identity.
+func (t Turn) ConversationTime() time.Time {
+	if t.Actor == ActorAgent && !t.AcknowledgedAt.IsZero() {
+		return t.AcknowledgedAt
+	}
+	return t.Timestamp
 }
 
 // ReviewAnchor identifies the selected code context for a review thread. The
@@ -214,14 +224,15 @@ type Goal struct {
 }
 
 type Item struct {
-	ID      string
-	Channel Channel
-	Type    ItemType
-	Status  Status
-	Goal    *Goal
-	Mode    AgentMode
-	Created time.Time
-	Parent  string // empty if none
+	DispatchAcknowledgedAt time.Time
+	ID                     string
+	Channel                Channel
+	Type                   ItemType
+	Status                 Status
+	Goal                   *Goal
+	Mode                   AgentMode
+	Created                time.Time
+	Parent                 string // empty if none
 	// Group is an optional planning classification. Roots persist it in
 	// frontmatter; stores populate it on children from their root.
 	Group string

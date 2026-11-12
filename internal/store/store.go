@@ -741,10 +741,16 @@ func (s *Store) addTurnLocked(id string, actor models.Actor, content string) (mo
 		return models.Item{}, err
 	}
 	before := item
+	acknowledged := time.Time{}
+	if actor == models.ActorAgent {
+		acknowledged = item.DispatchAcknowledgedAt
+		item.DispatchAcknowledgedAt = time.Time{}
+	}
 	item.Turns = append(item.Turns, models.Turn{
-		Actor:     actor,
-		Timestamp: time.Now().UTC(),
-		Content:   content,
+		AcknowledgedAt: acknowledged,
+		Actor:          actor,
+		Timestamp:      time.Now().UTC(),
+		Content:        content,
 	})
 	item.Mentions = itemMentionIDs(item.Body, item.Turns)
 	if actor == models.ActorUser && item.Mode == models.AgentModeGoal && item.Goal == nil {

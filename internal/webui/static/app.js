@@ -883,7 +883,7 @@
         message("user", data.item.Created, data.item.Body, data.body_html),
       );
     const events = (data.item.Turns || []).map((t, index) => ({
-      time: t.Timestamp,
+      time: t.Actor === "agent" && t.AcknowledgedAt && !t.AcknowledgedAt.startsWith("0001-") ? t.AcknowledgedAt : t.Timestamp,
       type: "turn",
       t,
       index,
@@ -892,7 +892,7 @@
     const agentTurns = new Map(
       events
         .filter((event) => event.t.Actor === "agent")
-        .map((event) => [event.time, event]),
+        .map((event) => [event.t.Timestamp, event]),
     );
     (data.activities || []).forEach((a) =>
       events.push({ time: a.timestamp, type: "activity", a }),
@@ -925,6 +925,9 @@
           event.t.Content,
           data.turns_html?.[event.index],
         );
+        if (event.t.Actor === "agent" && event.t.AcknowledgedAt && !event.t.AcknowledgedAt.startsWith("0001-")) {
+          $("time", card).textContent = `Acknowledged ${date(event.t.AcknowledgedAt)} · Finished ${date(event.t.Timestamp)}`;
+        }
         for (const partial of event.traces)
           card.insertBefore(retainedTrace(partial), $(".markdown", card));
         timeline.append(card);

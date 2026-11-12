@@ -5525,6 +5525,9 @@ func (m *model) updateConv() {
 		case conversationTurn:
 			ts := event.turn.Timestamp.Format("2006-01-02 15:04")
 			turnHeader := fmt.Sprintf("%s  ·  %s", event.turn.Actor, ts)
+			if !event.turn.AcknowledgedAt.IsZero() {
+				turnHeader = fmt.Sprintf("%s  ·  acknowledged %s  ·  finished %s", event.turn.Actor, event.turn.AcknowledgedAt.Local().Format("2006-01-02 15:04:05"), event.turn.Timestamp.Local().Format("2006-01-02 15:04:05"))
+			}
 			if status := partialStatusForTurn(partials, event.turn.Timestamp); status != "" {
 				turnHeader += "  ·  " + status
 			}
@@ -5713,10 +5716,8 @@ type conversationEvent struct {
 }
 
 // conversationEvents merges turns and lifecycle activities into one stable
-// timeline. Activities live in a separate journal, but their timestamps are
-// the ordering contract: a child created before a parent reply appears before
-// that reply, including when the child was created during an in-flight agent
-// turn whose live trace is still being shown.
+// timeline. Replies sort by acknowledgment when known so messages received
+// during a dispatch appear after its reply. Activities retain their event time.
 func conversationEvents(item models.Item, activities []models.Activity) []conversationEvent {
 	return conversationEventsWithPartials(item, activities, nil)
 }
@@ -5726,7 +5727,7 @@ func conversationEventsWithPartials(item models.Item, activities []models.Activi
 	for _, turn := range item.Turns {
 		events = append(events, conversationEvent{
 			kind: conversationTurn,
-			time: turn.Timestamp,
+			time: turn.ConversationTime(),
 			turn: turn,
 		})
 	}

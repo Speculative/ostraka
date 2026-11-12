@@ -91,6 +91,12 @@ func itemToJSONWithConversation(item models.Item, activities []models.Activity, 
 	turnEntries := make([]map[string]any, len(item.Turns))
 	for i, turn := range item.Turns {
 		entry := map[string]any{"timestamp": turn.Timestamp.Format(time.RFC3339Nano)}
+		if turn.Actor == models.ActorAgent {
+			entry["completed_at"] = turn.Timestamp.Format(time.RFC3339Nano)
+			if !turn.AcknowledgedAt.IsZero() {
+				entry["acknowledged_at"] = turn.AcknowledgedAt.Format(time.RFC3339Nano)
+			}
+		}
 		switch turn.Actor {
 		case models.ActorUser:
 			entry["user_message"] = turn.Content
@@ -100,7 +106,7 @@ func itemToJSONWithConversation(item models.Item, activities []models.Activity, 
 			return nil, fmt.Errorf("unknown turn actor %q", turn.Actor)
 		}
 		turnEntries[i] = entry
-		events = append(events, jsonConversationEvent{turn.Timestamp, entry})
+		events = append(events, jsonConversationEvent{turn.ConversationTime(), entry})
 	}
 	for _, activity := range activities {
 		entry := map[string]any{

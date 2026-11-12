@@ -507,3 +507,15 @@ func TestCancelChildDraftSelectsParent(t *testing.T) {
 		t.Fatalf("selected item after cancelling child draft = %q at %d, want parent %q at 0", m.selectedID(), m.selected, root.ID)
 	}
 }
+
+func TestConversationReplyPrecedesMessageSentDuringDispatch(t *testing.T) {
+	now := time.Now().UTC()
+	item := models.Item{Turns: []models.Turn{
+		{Actor: models.ActorUser, Timestamp: now.Add(time.Second), Content: "later"},
+		{Actor: models.ActorAgent, Timestamp: now.Add(time.Minute), AcknowledgedAt: now, Content: "reply"},
+	}}
+	events := conversationEvents(item, nil)
+	if len(events) != 2 || events[0].turn.Content != "reply" || events[1].turn.Content != "later" {
+		t.Fatalf("events = %+v", events)
+	}
+}

@@ -1076,6 +1076,13 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		return
 	}
 	runStarted = true
+	defer func() {
+		if s.store != nil {
+			if err := s.store.ClearDispatchAcknowledgment(msg.itemID); err != nil {
+				s.logger.Printf("item %s: cannot clear dispatch timing: %v", msg.itemID, err)
+			}
+		}
+	}()
 	s.session.mu.Lock()
 	sf, err := prepareItemSession(s.root, msg.itemID)
 	s.session.mu.Unlock()

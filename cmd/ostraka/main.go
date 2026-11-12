@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -631,8 +632,9 @@ var itemShowCmd = &cobra.Command{
 	Use:   "show <id>",
 	Short: "Show an item and its conversation",
 	Long: `Show an item and its complete conversation. JSON output has one
-chronological conversation array containing user_message, agent_reply, and
-activity entries. Activity includes agent session starts. --include-partial
+conversation array containing user_message, agent_reply, and
+activity entries. Agent replies sort by acknowledged_at when available;
+timestamp and completed_at retain the reply posting time. Activity includes agent session starts. --include-partial
 adds retained provider output as partial_trace: attached to an agent reply
 when one was posted, or as its own entry when the run had no reply.
 
@@ -696,8 +698,14 @@ For a long conversation, select only what you need, for example:
 		}
 		fmt.Println()
 		fmt.Println(item.Body)
-		for _, turn := range item.Turns {
-			fmt.Printf("\n── %s · %s ──\n%s\n", turn.Actor, turn.Timestamp.Format("2006-01-02 15:04:05"), turn.Content)
+		turns := append([]models.Turn(nil), item.Turns...)
+		sort.SliceStable(turns, func(i, j int) bool { return turns[i].ConversationTime().Before(turns[j].ConversationTime()) })
+		for _, turn := range turns {
+			timing := turn.Timestamp.Format("2006-01-02 15:04:05")
+			if !turn.AcknowledgedAt.IsZero() {
+				timing = "acknowledged " + turn.AcknowledgedAt.Format("2006-01-02 15:04:05") + " · finished " + timing
+			}
+			fmt.Printf("\n── %s · %s ──\n%s\n", turn.Actor, timing, turn.Content)
 		}
 		if partialErr == nil {
 			for _, partial := range partials {

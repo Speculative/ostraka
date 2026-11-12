@@ -15,7 +15,7 @@ import (
 
 const turnSep = "\n\n---\n"
 
-var attributionRe = regexp.MustCompile(`^\*\*(\w+) · (.+?)\*\*$`)
+var attributionRe = regexp.MustCompile(`^\*\*(\w+) · ([^ ·]+)(?: · acknowledged ([^ ]+))?\*\*$`)
 
 // mentionRe deliberately recognizes a conservative item-ID-shaped token.
 // The store still treats unresolved mentions as text: once an item with that
@@ -23,16 +23,17 @@ var attributionRe = regexp.MustCompile(`^\*\*(\w+) · (.+?)\*\*$`)
 var mentionRe = regexp.MustCompile(`(^|[^A-Za-z0-9_-])@([A-Za-z0-9]+(-[A-Za-z0-9]+)*)`)
 
 type frontmatter struct {
-	ID      string           `yaml:"id"`
-	Channel string           `yaml:"channel"`
-	Type    string           `yaml:"type"`
-	Status  string           `yaml:"status"`
-	Mode    string           `yaml:"mode,omitempty"`
-	Goal    *goalFrontmatter `yaml:"goal,omitempty"`
-	Created string           `yaml:"created"`
-	Parent  string           `yaml:"parent,omitempty"`
-	Group   string           `yaml:"group,omitempty"`
-	Title   string           `yaml:"title,omitempty"`
+	DispatchAcknowledgedAt time.Time        `yaml:"dispatch_acknowledged_at,omitempty"`
+	ID                     string           `yaml:"id"`
+	Channel                string           `yaml:"channel"`
+	Type                   string           `yaml:"type"`
+	Status                 string           `yaml:"status"`
+	Mode                   string           `yaml:"mode,omitempty"`
+	Goal                   *goalFrontmatter `yaml:"goal,omitempty"`
+	Created                string           `yaml:"created"`
+	Parent                 string           `yaml:"parent,omitempty"`
+	Group                  string           `yaml:"group,omitempty"`
+	Title                  string           `yaml:"title,omitempty"`
 }
 
 // Quote the initiating text explicitly: yaml.v3's literal-block encoder can
@@ -182,10 +183,18 @@ func ParseItem(path string) (models.Item, error) {
 		if len(lines) > 1 {
 			turnContent = strings.TrimSpace(lines[1])
 		}
+		var acknowledged time.Time
+		if len(m) > 3 && m[3] != "" {
+			acknowledged, err = time.Parse(time.RFC3339Nano, m[3])
+			if err != nil {
+				return models.Item{}, fmt.Errorf("bad acknowledgment timestamp: %w", err)
+			}
+		}
 		turns = append(turns, models.Turn{
-			Actor:     models.Actor(m[1]),
-			Timestamp: ts,
-			Content:   turnContent,
+			AcknowledgedAt: acknowledged,
+			Actor:          models.Actor(m[1]),
+			Timestamp:      ts,
+			Content:        turnContent,
 		})
 	}
 
@@ -205,18 +214,19 @@ func ParseItem(path string) (models.Item, error) {
 	}
 
 	item := models.Item{
-		ID:      fm.ID,
-		Channel: channel,
-		Type:    itemType,
-		Status:  status,
-		Mode:    models.NormalizeAgentMode(models.AgentMode(fm.Mode)),
-		Goal:    (*models.Goal)(fm.Goal),
-		Created: created,
-		Parent:  fm.Parent,
-		Group:   fm.Group,
-		Title:   title,
-		Body:    itemBody,
-		Turns:   turns,
+		DispatchAcknowledgedAt: fm.DispatchAcknowledgedAt,
+		ID:                     fm.ID,
+		Channel:                channel,
+		Type:                   itemType,
+		Status:                 status,
+		Mode:                   models.NormalizeAgentMode(models.AgentMode(fm.Mode)),
+		Goal:                   (*models.Goal)(fm.Goal),
+		Created:                created,
+		Parent:                 fm.Parent,
+		Group:                  fm.Group,
+		Title:                  title,
+		Body:                   itemBody,
+		Turns:                  turns,
 	}
 	item.Mentions = itemMentionIDs(item.Body, item.Turns)
 	return item, nil
@@ -234,15 +244,16 @@ func WriteItem(item models.Item, path string) error {
 	item.Status = models.NormalizeStatus(item.Status)
 	item.Mode = models.NormalizeAgentMode(item.Mode)
 	fm := frontmatter{
-		ID:      item.ID,
-		Channel: string(item.Channel),
-		Type:    string(item.Type),
-		Status:  string(item.Status),
-		Mode:    string(item.Mode),
-		Goal:    (*goalFrontmatter)(item.Goal),
-		Created: item.Created.UTC().Format(time.RFC3339Nano),
-		Parent:  item.Parent,
-		Title:   item.Title,
+		DispatchAcknowledgedAt: item.DispatchAcknowledgedAt,
+		ID:                     item.ID,
+		Channel:                string(item.Channel),
+		Type:                   string(item.Type),
+		Status:                 string(item.Status),
+		Mode:                   string(item.Mode),
+		Goal:                   (*goalFrontmatter)(item.Goal),
+		Created:                item.Created.UTC().Format(time.RFC3339Nano),
+		Parent:                 item.Parent,
+		Title:                  item.Title,
 	}
 	if item.Parent == "" {
 		fm.Group = item.Group
@@ -261,7 +272,11 @@ func WriteItem(item models.Item, path string) error {
 
 	for _, turn := range item.Turns {
 		sb.WriteString(turnSep)
-		sb.WriteString(fmt.Sprintf("**%s · %s**\n\n", turn.Actor, turn.Timestamp.UTC().Format(time.RFC3339Nano)))
+		header := fmt.Sprintf("**%s · %s", turn.Actor, turn.Timestamp.UTC().Format(time.RFC3339Nano))
+		if !turn.AcknowledgedAt.IsZero() {
+			header += " · acknowledged " + turn.AcknowledgedAt.UTC().Format(time.RFC3339Nano)
+		}
+		sb.WriteString(header + "**\n\n")
 		sb.WriteString(turn.Content)
 	}
 

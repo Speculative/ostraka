@@ -451,3 +451,68 @@ func TestGoalCancellationRacesChildTurnAndRejectsOldAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchTimingSurvivesConcurrentUserTurn(t *testing.T) {
+	s := goalStore(t)
+	item := goalTestItem(t, s, "")
+	if _, err := s.SetStatus(item.ID, models.StatusPendingAgent); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.AcknowledgeDispatch(item.ID, time.Time{}); err != nil || !ok {
+		t.Fatalf("ack: %v %v", ok, err)
+	}
+	acked, err := s.GetItem(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acked.DispatchAcknowledgedAt.IsZero() {
+		t.Fatal("missing acknowledgment")
+	}
+	if _, err := s.AddTurn(item.ID, models.ActorUser, "while running"); err != nil {
+		t.Fatal(err)
+	}
+	item, err = s.AddTurn(item.ID, models.ActorAgent, "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err = s.GetItem(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := item.Turns[len(item.Turns)-1]
+	user := item.Turns[len(item.Turns)-2]
+	if !reply.AcknowledgedAt.Equal(acked.DispatchAcknowledgedAt) || !reply.Timestamp.After(user.Timestamp) || !reply.ConversationTime().Before(user.ConversationTime()) {
+		t.Fatalf("reply %+v user %+v", reply, user)
+	}
+	if !item.DispatchAcknowledgedAt.IsZero() {
+		t.Fatal("timing not consumed")
+	}
+	item, err = s.AddTurn(item.ID, models.ActorAgent, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !item.Turns[len(item.Turns)-1].AcknowledgedAt.IsZero() {
+		t.Fatal("reused acknowledgment")
+	}
+}
+
+func TestEndedDispatchDoesNotReuseTiming(t *testing.T) {
+	s := goalStore(t)
+	item := goalTestItem(t, s, "")
+	if _, err := s.SetStatus(item.ID, models.StatusPendingAgent); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.AcknowledgeDispatch(item.ID, time.Time{}); err != nil || !ok {
+		t.Fatalf("ack: %v %v", ok, err)
+	}
+	if err := s.ClearDispatchAcknowledgment(item.ID); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.AddTurn(item.ID, models.ActorAgent, "later manual reply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !item.Turns[len(item.Turns)-1].AcknowledgedAt.IsZero() {
+		t.Fatal("ended dispatch timing reused")
+	}
+}

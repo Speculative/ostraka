@@ -755,3 +755,22 @@ func TestDebugLoggingHook(t *testing.T) {
 		t.Fatal("expected invalid log path error")
 	}
 }
+
+func TestConversationUsesAcknowledgmentOrderAndExposesTiming(t *testing.T) {
+	now := time.Now().UTC()
+	item := models.Item{Turns: []models.Turn{
+		{Actor: models.ActorUser, Timestamp: now.Add(time.Second), Content: "later"},
+		{Actor: models.ActorAgent, Timestamp: now.Add(time.Minute), AcknowledgedAt: now, Content: "reply"},
+	}}
+	got, err := itemToJSONWithConversation(item, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := got["conversation"].([]map[string]any)
+	if entries[0]["agent_reply"] != "reply" || entries[1]["user_message"] != "later" {
+		t.Fatalf("entries: %#v", entries)
+	}
+	if entries[0]["acknowledged_at"] != now.Format(time.RFC3339Nano) || entries[0]["completed_at"] != now.Add(time.Minute).Format(time.RFC3339Nano) {
+		t.Fatalf("timing: %#v", entries[0])
+	}
+}
