@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ func (s *Store) partialTracePath(itemID string) string {
 // order it was recorded. A missing journal is the normal case for older or
 // never-dispatched items.
 func (s *Store) ListPartialTraces(itemID string) ([]models.PartialTrace, error) {
+	defer debuglog.Span("store.partials")()
 	b, err := os.ReadFile(s.partialTracePath(itemID))
 	if os.IsNotExist(err) {
 		return nil, nil

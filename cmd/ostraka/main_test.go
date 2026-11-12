@@ -726,3 +726,32 @@ func mustGetwd(t *testing.T) string {
 	}
 	return cwd
 }
+
+func TestDebugLoggingHook(t *testing.T) {
+	oldEnabled, oldPath, oldClose := debugEnabled, debugPath, closeDebug
+	t.Cleanup(func() { debugEnabled, debugPath, closeDebug = oldEnabled, oldPath, oldClose })
+	debugEnabled = true
+	debugPath = filepath.Join(t.TempDir(), "debug.jsonl")
+	if err := rootCmd.PersistentPreRunE(versionCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	closeDebug()
+	data, err := os.ReadFile(debugPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r struct {
+		Event  string
+		Fields []any
+	}
+	if err := json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Event != "cli.start" {
+		t.Fatalf("unexpected log: %s", data)
+	}
+	debugPath = filepath.Join(debugPath, "impossible")
+	if err := rootCmd.PersistentPreRunE(versionCmd, nil); err == nil {
+		t.Fatal("expected invalid log path error")
+	}
+}

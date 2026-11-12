@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,7 @@ func ReadLiveState(root, itemID string) (string, bool) {
 // use that boundary to distinguish an old persisted turn from the agent turn
 // that completes this dispatch while the provider process is still unwinding.
 func ReadLiveSnapshot(root, itemID string) (string, bool, time.Time) {
+	defer debuglog.Span("live.read")()
 	b, err := os.ReadFile(livePath(root, itemID))
 	if err != nil {
 		return "", false, time.Time{}
@@ -143,6 +145,7 @@ func (l *liveLog) start() {
 }
 
 func (l *liveLog) append(line string) {
+	defer debuglog.Span("live.append")()
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return
@@ -177,6 +180,7 @@ func (l *liveLog) clear() {
 }
 
 func writeAtomic(path string, data []byte) error {
+	defer debuglog.Span("live.write")()
 	f, err := os.CreateTemp(filepath.Dir(path), ".atomic-*")
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"fmt"
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -136,6 +137,7 @@ func (s *Store) itemPath(item models.Item) string {
 const listRetries = 2
 
 func (s *Store) ListItems(opts ListOpts) ([]models.Item, error) {
+	defer debuglog.Span("store.list")()
 	if opts.Channel != nil {
 		if err := ValidateChannel(*opts.Channel); err != nil {
 			return nil, err
@@ -240,6 +242,7 @@ func sameStrings(a, b []string) bool {
 }
 
 func (s *Store) GetItem(id string) (models.Item, error) {
+	defer debuglog.Span("store.get")()
 	path, err := s.pathForID(id)
 	if err != nil {
 		return models.Item{}, err

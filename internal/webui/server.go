@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"io"
 	"io/fs"
 	"net/http"
@@ -111,6 +112,7 @@ func respond(w http.ResponseWriter, v any, e error) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	defer debuglog.Span("web.state")()
 	items, e := s.Store.ListItems(store.ListOpts{})
 	if e != nil {
 		fail(w, 500, e)
@@ -164,6 +166,7 @@ func markdown(content string) string {
 	return htmlPolicy.Sanitize(b.String())
 }
 func (s *Server) item(w http.ResponseWriter, r *http.Request) {
+	defer debuglog.Span("web.item")()
 	id := r.PathValue("id")
 	item, e := s.Store.GetItem(id)
 	if e != nil {
@@ -219,6 +222,7 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 // A metadata fingerprint observes atomic replacements and external CLI/TUI
 // writes without consuming fsnotify descriptors for every browser connection.
 func (s *Server) fingerprint() string {
+	defer debuglog.Span("web.fingerprint")()
 	h := sha256.New()
 	_ = filepath.WalkDir(s.Store.Root, func(path string, d fs.DirEntry, e error) error {
 		if e != nil {

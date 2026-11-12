@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"fmt"
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"log"
 	"os"
 	"path/filepath"
@@ -672,6 +673,7 @@ func (s *Supervisor) enqueueActivity(itemID string) {
 // filesystem notification; queue de-duplication keeps a burst of writes from
 // launching duplicate runs.
 func (s *Supervisor) EnqueuePendingActivityRoots() {
+	defer debuglog.Span("supervisor.scan")()
 	select {
 	case s.queue <- enqueueMsg{control: true}:
 	default:
@@ -1015,6 +1017,7 @@ func (s *Supervisor) revertAcknowledged(itemID string, to models.Status) {
 }
 
 func (s *Supervisor) dispatch(msg enqueueMsg) {
+	defer debuglog.Span("supervisor.dispatch", "item", msg.itemID)()
 	var beforeTurns int
 	var dispatchItem models.Item
 	haveDispatchItem := false

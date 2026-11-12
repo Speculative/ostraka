@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"github.com/Speculative/ostraka/internal/instructionpacks"
 	"github.com/Speculative/ostraka/internal/models"
 	"github.com/Speculative/ostraka/internal/prompt"
@@ -20,17 +21,50 @@ import (
 )
 
 func main() {
-	if err := rootCmd.Execute(); err != nil {
+	err := rootCmd.Execute()
+	if closeDebug != nil {
+		closeDebug()
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }
 
+var debugEnabled bool
+var debugPath string
+var closeDebug func()
+
 var rootCmd = &cobra.Command{
 	Use:   "ostraka",
 	Short: "ostraka — structured inbox for coding agent sessions",
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		if !debugEnabled {
+			return nil
+		}
+		path := debugPath
+		if path == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			root, err := store.FindRoot(cwd)
+			if err != nil {
+				return fmt.Errorf("--debug requires an existing project or --debug-log: %w", err)
+			}
+			path = filepath.Join(root, "supervisor", "debug.jsonl")
+		}
+		var err error
+		closeDebug, err = debuglog.Start(path)
+		if err == nil {
+			debuglog.Event("cli.start", "command", cmd.CommandPath())
+		}
+		return err
+	},
 }
 
 func init() {
+	rootCmd.PersistentFlags().BoolVar(&debugEnabled, "debug", false, "write bounded diagnostic and performance logs")
+	rootCmd.PersistentFlags().StringVar(&debugPath, "debug-log", "", "debug log path (with --debug; default .ostraka/supervisor/debug.jsonl)")
 	rootCmd.AddCommand(initCmd, tuiCmd, itemCmd, preambleCmd, goalCmd, reviewCmd, versionCmd)
 	goalCmd.AddCommand(goalStartCmd, goalEndCmd)
 	itemCmd.AddCommand(itemAddCmd, itemSuggestCmd, itemListCmd, itemShowCmd, itemTurnCmd, itemStatusCmd, itemRenameCmd, itemRmCmd, itemReparentCmd, itemUnparentCmd, itemGroupCmd)

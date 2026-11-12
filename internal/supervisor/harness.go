@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"io"
 	"os"
 	"os/exec"
@@ -217,6 +218,20 @@ type contentBlock struct {
 }
 
 func (h *claudeHarness) RunTurn(ctx context.Context, prompt, sessionID, model, effort string, onEvent func(string)) (TurnResult, error) {
+	if onEvent != nil {
+		original := onEvent
+		first := true
+		onEvent = func(text string) {
+			if first {
+				debuglog.Event("provider.first_progress", "item", ctx.Value(agentItemIDContextKey{}))
+				first = false
+			}
+			defer debuglog.Span("provider.progress", "item", ctx.Value(agentItemIDContextKey{}), "bytes", len(text))()
+			original(text)
+		}
+	}
+
+	defer debuglog.Span("provider.claude.turn", "item", ctx.Value(agentItemIDContextKey{}), "resumed", sessionID != "", "model", model)()
 	// stream-json (with --verbose, which it requires) emits one JSON object
 	// per line as the turn runs, rather than a single blob at the end — that
 	// is what makes a live progress view possible. --brief additionally gives
@@ -338,6 +353,20 @@ func applyClaudeResultTelemetry(result *TurnResult, raw claudeJSONResult) {
 }
 
 func (h *codexHarness) RunTurn(ctx context.Context, prompt, sessionID, model, effort string, onEvent func(string)) (TurnResult, error) {
+	if onEvent != nil {
+		original := onEvent
+		first := true
+		onEvent = func(text string) {
+			if first {
+				debuglog.Event("provider.first_progress", "item", ctx.Value(agentItemIDContextKey{}))
+				first = false
+			}
+			defer debuglog.Span("provider.progress", "item", ctx.Value(agentItemIDContextKey{}), "bytes", len(text))()
+			original(text)
+		}
+	}
+
+	defer debuglog.Span("provider.codex.turn", "item", ctx.Value(agentItemIDContextKey{}), "resumed", sessionID != "", "model", model)()
 	return h.runAppServer(ctx, prompt, sessionID, model, effort, onEvent)
 }
 
@@ -367,6 +396,7 @@ type appServerConn struct {
 }
 
 func startAppServerConn(ctx context.Context, bin string) (*appServerConn, error) {
+	defer debuglog.Span("provider.codex.start")()
 	cmd := exec.CommandContext(ctx, bin, "app-server", "--stdio")
 	cmd.Env = agentCommandEnv(ctx)
 	detachProcessGroup(cmd)
@@ -397,6 +427,7 @@ func (c *appServerConn) close() {
 }
 
 func (c *appServerConn) send(id int, method string, params any) error {
+	debuglog.Event("provider.codex.send", "connection", fmt.Sprintf("%p", c), "request_id", id, "method", method)
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	return json.NewEncoder(c.stdin).Encode(struct {
@@ -415,6 +446,7 @@ func (c *appServerConn) next() (appServerMessage, error) {
 	if unmarshalErr := json.Unmarshal([]byte(strings.TrimSpace(line)), &message); unmarshalErr != nil {
 		return appServerMessage{}, fmt.Errorf("invalid JSON-RPC output: %w", unmarshalErr)
 	}
+	debuglog.Event("provider.codex.receive", "connection", fmt.Sprintf("%p", c), "request_id", message.ID, "method", message.Method)
 	return message, nil
 }
 
@@ -423,6 +455,7 @@ func (c *appServerConn) next() (appServerMessage, error) {
 // during a turn they carry progress events; during discovery there is
 // nothing to do with them, so callers pass nil.
 func (c *appServerConn) waitForResult(id int, onNotify func(appServerMessage)) (appServerMessage, error) {
+	defer debuglog.Span("provider.codex.wait", "connection", fmt.Sprintf("%p", c), "request_id", id)()
 	for {
 		message, readErr := c.next()
 		if readErr != nil {

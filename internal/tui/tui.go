@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/Speculative/ostraka/internal/debuglog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -682,6 +683,7 @@ func (m model) Init() tea.Cmd {
 // available space depends on layout, so this runs after relevant messages
 // rather than being threaded through each of update's many return points.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	defer debuglog.Span("tui.update")()
 	next, cmd := m.update(msg)
 	nm := next.(model)
 	stableListGeometry := listGeometryStableUpdate(msg, m, nm)
@@ -3433,6 +3435,7 @@ func (m *model) applyListFilter() {
 // ── view ─────────────────────────────────────────────────────────────────────
 
 func (m model) View() string {
+	defer debuglog.Span("tui.view")()
 	if m.width == 0 {
 		return "loading…"
 	}
@@ -5840,6 +5843,7 @@ func hasStandaloneInterruptedTrace(partials []models.PartialTrace) bool {
 }
 
 func renderConversationParts(parts []conversationPart, selected bool, width int) string {
+	defer debuglog.Span("tui.conversation")()
 	if !selected {
 		rendered := make([]string, len(parts))
 		for i, part := range parts {
