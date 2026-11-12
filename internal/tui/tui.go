@@ -437,11 +437,12 @@ type model struct {
 	// convSelection indexes selectable conversation entries (turns and
 	// standalone partial traces) for the reading-pane cursor. Item selection
 	// remains in selected and is only changed while the list has focus.
-	convSelection    int
-	convSelectable   []conversationEvent
-	convSelectTop    int
-	convSelectBottom int
-	traceExpanded    map[string]bool
+	convSelection        int
+	convSelectable       []conversationEvent
+	convSelectTop        int
+	convSelectBottom     int
+	traceExpanded        map[string]bool
+	conversationMarkdown map[conversationMarkdownKey]string
 	// convFailure is the length of the persisted dispatch warning currently
 	// rendered, so a new warning follows the same bottom behavior as a turn.
 	convFailure int
@@ -4238,6 +4239,10 @@ func (m model) goalItem() (models.Item, bool) {
 }
 
 func (m model) dispatchesPaused() bool {
+	if snapshot, ok := m.sup.(interface{ DispatchPauseSnapshot() bool }); ok {
+		goal, found := m.goalItem()
+		return snapshot.DispatchPauseSnapshot() || (found && goal.Goal != nil && goal.Goal.Paused)
+	}
 	controller, ok := m.sup.(dispatchPauseController)
 	return ok && controller.DispatchesPaused()
 }
@@ -5366,6 +5371,11 @@ func conversationScrollTick(origin, target int, startedAt time.Time, duration ti
 	})
 }
 
+type conversationMarkdownKey struct {
+	content string
+	width   int
+}
+
 func (m *model) updateConv() {
 	// Rendered row coordinates are the animation's coordinate system. Any
 	// redraw can change them because content, width, or selected styling changed,
@@ -5462,8 +5472,24 @@ func (m *model) updateConv() {
 		mentionItems[candidate.ID] = candidate
 	}
 	mentionItems[item.ID] = item
+	// Keep only blocks used by this redraw. Old live snapshots and previously
+	// visited conversations must not accumulate throughout a long goal session.
+	previousMarkdown := m.conversationMarkdown
+	m.conversationMarkdown = make(map[conversationMarkdownKey]string)
+	cachedBytes := 0
 	renderContent := func(content string, width int) string {
-		return renderItemMarkdown(content, width, mentionItems)
+		prepared, decorations := resolveMentionMarkdown(content, mentionItems)
+		key := conversationMarkdownKey{content: prepared, width: width}
+		rendered, ok := previousMarkdown[key]
+		if !ok {
+			rendered = renderMarkdown(prepared, width)
+		}
+		// Bound retained memory even for unusually large expanded traces.
+		if _, exists := m.conversationMarkdown[key]; !exists && cachedBytes+len(prepared)+len(rendered) <= 8<<20 {
+			m.conversationMarkdown[key] = rendered
+			cachedBytes += len(prepared) + len(rendered)
+		}
+		return decorateMentions(rendered, decorations)
 	}
 	sb.WriteString(renderContent(item.Body, w))
 	mentioned := itemsForIDs(m.allItems, item.Mentions)

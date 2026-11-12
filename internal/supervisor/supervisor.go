@@ -267,6 +267,15 @@ func (s *Supervisor) DispatchesPaused() bool {
 	return s.dispatchPaused || s.goalPaused()
 }
 
+// DispatchPauseSnapshot returns the process-local pause flag without reading
+// the store. UI callers combine it with their loaded goal snapshot so drawing
+// a frame never scans and parses every persisted conversation.
+func (s *Supervisor) DispatchPauseSnapshot() bool {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	return s.dispatchPaused
+}
+
 func (s *Supervisor) goalPaused() bool {
 	if s.store == nil {
 		return false
@@ -842,7 +851,7 @@ func (s *Supervisor) run() {
 			goal, found, goalErr = s.store.GoalItem()
 			goalActive = found && goal.Goal != nil
 		}
-		if goalActive && !s.DispatchesPaused() {
+		if goalActive && !goal.Goal.Paused && !s.DispatchPauseSnapshot() {
 			// Children are single-turn delegates. Queue them before the parent's
 			// next continuation so serialized code work can actually make progress.
 			if goal.Parent == "" {
@@ -864,7 +873,7 @@ func (s *Supervisor) run() {
 				}
 			}
 		}
-		if goalActive && !activeItems[goal.ID] && !s.DispatchesPaused() {
+		if goalActive && !activeItems[goal.ID] && !goal.Goal.Paused && !s.DispatchPauseSnapshot() {
 			queued := false
 			for _, msg := range pending {
 				if msg.itemID == goal.ID {
@@ -881,7 +890,7 @@ func (s *Supervisor) run() {
 			}
 		}
 		s.pauseMu.Lock()
-		if !s.dispatchPaused && !s.goalPaused() && goalErr == nil {
+		if !s.dispatchPaused && !(goalActive && goal.Goal.Paused) && goalErr == nil {
 			for i, msg := range pending {
 				if !msg.goalStartedAt.IsZero() && (!goalActive || goal.ID != msg.itemID || !goal.Goal.StartedAt.Equal(msg.goalStartedAt)) {
 					pending = append(pending[:i], pending[i+1:]...)

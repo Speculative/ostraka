@@ -47,3 +47,36 @@ func TestPauseWarningTakesPriorityAcrossViewsAndWidths(t *testing.T) {
 		t.Fatalf("resume did not restore normal header: %q", plain)
 	}
 }
+
+// A renderer must never fall back to the store-reading pause query when the
+// supervisor supplies its cheap process-local snapshot.
+type snapshotPauseSupervisor struct{ pauseSupervisor }
+
+func (s *snapshotPauseSupervisor) DispatchPauseSnapshot() bool { return s.paused }
+func (s *snapshotPauseSupervisor) DispatchesPaused() bool {
+	panic("rendering queried pause state from the store")
+}
+
+func TestPauseRenderingUsesLoadedGoalAndLocalSnapshot(t *testing.T) {
+	sup := &snapshotPauseSupervisor{}
+	m := newModel(nil, nil, sup)
+	m.width = 100
+	for _, tc := range []struct {
+		name                 string
+		local, durable, want bool
+	}{
+		{"running", false, false, false},
+		{"local pause", true, false, true},
+		{"durable pause", false, true, true},
+		{"both", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sup.paused = tc.local
+			m.allItems = []models.Item{{ID: "owner", Mode: models.AgentModeGoal, Goal: &models.Goal{Prompt: "work", Paused: tc.durable}}}
+			if got := strings.Contains(ansi.Strip(m.renderHeader()), "PAUSED"); got != tc.want {
+				t.Fatalf("header pause = %v, want %v", got, tc.want)
+			}
+			m.renderFooter()
+		})
+	}
+}
