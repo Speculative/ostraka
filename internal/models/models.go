@@ -208,6 +208,7 @@ type Activity struct {
 // Goal records the initiating user turn independently of bounded prompt history.
 // A goal-mode item with no Goal is armed, awaiting its first user turn.
 type Goal struct {
+	Paused    bool      `json:"paused,omitempty" yaml:"paused,omitempty"`
 	Prompt    string    `json:"prompt" yaml:"prompt"`
 	StartedAt time.Time `json:"started_at" yaml:"started_at"`
 }

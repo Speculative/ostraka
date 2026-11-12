@@ -4166,6 +4166,17 @@ func modalListWindow(selected, total, maxRows int) (start, end int) {
 }
 
 func (m model) renderHeader() string {
+	// Give the scheduler stop state priority over navigation and goal badges.
+	// Keeping it on the existing header row also preserves viewport geometry.
+	if m.dispatchesPaused() {
+		label := "PAUSED · P resume · No new work starts · Running turns can finish"
+		if m.width > 0 {
+			label = ansi.Truncate(label, m.width, "")
+		}
+		return lipgloss.NewStyle().Bold(true).
+			Foreground(lipgloss.Color("0")).Background(pendingFg).
+			Width(max(0, m.width)).Render(label)
+	}
 	tabs := make([]string, len(m.views))
 	for i, v := range m.views {
 		label := v.label()
@@ -4196,11 +4207,6 @@ func (m model) renderHeader() string {
 		tabs = append(tabs, headerTabStyle.Render(review))
 	}
 	row := lipgloss.JoinHorizontal(lipgloss.Top, tabs...)
-	if m.dispatchesPaused() {
-		paused := lipgloss.NewStyle().Bold(true).Foreground(pendingFg).Background(headerBg).
-			Render("  ⏸ dispatches paused  ")
-		row = lipgloss.JoinHorizontal(lipgloss.Top, row, paused)
-	}
 	if goal, found := m.goalItem(); found && goal.Goal != nil {
 		label := "goal active: " + goal.ID
 		badge := lipgloss.NewStyle().Bold(true).Foreground(goalFg).Background(headerBg).Render("  " + label + "  ")

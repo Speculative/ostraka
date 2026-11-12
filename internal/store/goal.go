@@ -103,3 +103,22 @@ func (s *Store) AcknowledgeDispatch(itemID string, expectedGoal time.Time) (bool
 	item.Status = models.StatusAgentAcknowledged
 	return true, WriteItem(item, s.itemPath(item))
 }
+
+// SetGoalPaused preserves the initiating prompt and generation while stopping
+// automatic scheduling across supervisor restarts.
+func (s *Store) SetGoalPaused(paused bool) error {
+	unlock, err := s.lockItems()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	goal, found, err := s.GoalItem()
+	if err != nil {
+		return err
+	}
+	if !found || goal.Goal == nil {
+		return nil
+	}
+	goal.Goal.Paused = paused
+	return WriteItem(goal, s.itemPath(goal))
+}

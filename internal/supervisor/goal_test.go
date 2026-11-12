@@ -61,6 +61,141 @@ func armGoal(t *testing.T, st *store.Store, item models.Item) models.Item {
 	return item
 }
 
+func TestGoalSelectedDuringCodeDispatch(t *testing.T) {
+	for _, timing := range []string{"armed only", "prompt before reply", "prompt after reply"} {
+		t.Run(timing, func(t *testing.T) {
+			h := &goalHarness{calls: make(chan goalCall, 8)}
+			s, st := newStoreBackedSupervisor(t, h)
+			owner, err := st.CreateItem(models.ChannelInbox, "code to goal", "body", models.TypeThread, models.StatusPendingAgent, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Start()
+			defer s.Shutdown()
+			s.Enqueue(owner.ID)
+			code := nextGoalCall(t, h)
+			if code.id != owner.ID || !strings.Contains(code.prompt, "Execution mode: CODE.") {
+				t.Fatalf("initial dispatch = %+v", code)
+			}
+			if _, err := st.SetMode(owner.ID, models.AgentModeGoal); err != nil {
+				t.Fatal(err)
+			}
+			const prompt = "Complete the queued goal after the current code work."
+			sendGoal := func() {
+				t.Helper()
+				if _, err := st.AddTurn(owner.ID, models.ActorUser, prompt); err != nil {
+					t.Fatal(err)
+				}
+				s.Enqueue(owner.ID)
+			}
+			if timing == "prompt before reply" {
+				sendGoal()
+			}
+			if _, err := st.AddTurn(owner.ID, models.ActorAgent, "Current code work complete."); err != nil {
+				t.Fatal(err)
+			}
+			if timing == "prompt after reply" {
+				sendGoal()
+			}
+			// Keep the code provider running across a scheduler polling interval.
+			select {
+			case call := <-h.calls:
+				t.Fatalf("dispatch overlapped current code turn: %+v", call)
+			case <-time.After(650 * time.Millisecond):
+			}
+			close(code.release)
+			if timing == "armed only" {
+				select {
+				case call := <-h.calls:
+					t.Fatalf("armed goal dispatched without a prompt: %+v", call)
+				case <-time.After(650 * time.Millisecond):
+				}
+				item, err := st.GetItem(owner.ID)
+				if err != nil || item.Mode != models.AgentModeGoal || item.Goal != nil || item.Status != models.StatusPendingUser {
+					t.Fatalf("armed goal after code completion = %+v, %v", item, err)
+				}
+				sendGoal()
+			}
+			goal := nextGoalCall(t, h)
+			if goal.id != owner.ID || !strings.Contains(goal.prompt, "Execution mode: GOAL.") || !strings.Contains(goal.prompt, "Initiating user goal (repeated verbatim):\n"+prompt) {
+				t.Fatalf("queued goal dispatch = %+v", goal)
+			}
+			if _, err := st.EndGoal(owner.ID); err != nil {
+				t.Fatal(err)
+			}
+			close(goal.release)
+		})
+	}
+}
+
+func TestUserTurnsDuringGoalSteerNextDispatch(t *testing.T) {
+	for _, timing := range []string{"before reply", "after reply", "without reply"} {
+		t.Run(timing, func(t *testing.T) {
+			h := &goalHarness{calls: make(chan goalCall, 8)}
+			s, st := newStoreBackedSupervisor(t, h)
+			owner, err := st.CreateItem(models.ChannelInbox, "goal", "body", models.TypeThread, models.StatusActive, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner = armGoal(t, st, owner)
+			s.seedTurnCounts()
+			s.Start()
+			defer s.Shutdown()
+			first := nextGoalCall(t, h)
+			postReply := func() {
+				t.Helper()
+				if _, err := st.AddTurn(owner.ID, models.ActorAgent, "checkpoint"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if timing == "after reply" {
+				postReply()
+			}
+			messages := []string{"Prioritize the import bug first.", "Keep the existing export format."}
+			for _, message := range messages {
+				if _, err := st.AddTurn(owner.ID, models.ActorUser, message); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.EnqueuePendingActivityRoots() // Watcher sees messages during the run.
+			if timing == "before reply" {
+				postReply()
+			}
+			select {
+			case call := <-h.calls:
+				t.Fatalf("interjection overlapped running goal: %+v", call)
+			case <-time.After(650 * time.Millisecond):
+			}
+			close(first.release)
+			second := nextGoalCall(t, h)
+			if second.id != owner.ID || !strings.Contains(second.prompt, "Execution mode: GOAL.") || !strings.Contains(second.prompt, "Initiating user goal (repeated verbatim):\n"+owner.Goal.Prompt) {
+				t.Fatalf("steering lost goal mode or initiating prompt: %+v", second)
+			}
+			a, b := strings.Index(second.prompt, messages[0]), strings.Index(second.prompt, messages[1])
+			if a < 0 || b <= a {
+				t.Fatalf("steering messages missing or out of order: %s", second.prompt)
+			}
+			item, err := st.GetItem(owner.ID)
+			if err != nil || item.Goal == nil || *item.Goal != *owner.Goal {
+				t.Fatalf("interjection replaced saved goal: %+v, %v", item.Goal, err)
+			}
+			postReply()
+			close(second.release)
+			third := nextGoalCall(t, h)
+			for _, message := range messages {
+				if strings.Contains(third.prompt, message) {
+					t.Fatalf("already delivered steering repeated: %s", third.prompt)
+				}
+			}
+			if _, err := st.EndGoal(owner.ID); err != nil {
+				t.Fatal(err)
+			}
+			postReply()
+			close(third.release)
+		})
+	}
+}
+
 func TestGoalLoopsWithoutReplyAndReleasesUnrelatedWorkOnEnd(t *testing.T) {
 	h := &goalHarness{calls: make(chan goalCall, 8)}
 	s, st := newStoreBackedSupervisor(t, h)
@@ -434,6 +569,10 @@ func TestGoalFailedProviderAfterReplyRetainsNotificationsAcrossRestart(t *testin
 	h := &goalHarness{calls: make(chan goalCall, 8)}
 	restarted := New(st.Root)
 	restarted.harness = h
+	if !restarted.DispatchesPaused() {
+		t.Fatal("restart lost failure pause")
+	}
+	restarted.ToggleDispatchPause()
 	restarted.Start()
 	defer restarted.Shutdown()
 	call := nextGoalCall(t, h)
@@ -483,5 +622,41 @@ func TestGoalChildTurnsDoNotQueueIndependentParentWake(t *testing.T) {
 	pending, err := st.PendingActivities(owner.ID)
 	if err != nil || len(pending) != 2 {
 		t.Fatalf("notifications unavailable for normal goal continuation: %+v, %v", pending, err)
+	}
+}
+
+func TestGoalPauseSurvivesSupervisorRestart(t *testing.T) {
+	h := &goalHarness{calls: make(chan goalCall, 8)}
+	s, st := newStoreBackedSupervisor(t, h)
+	owner, err := st.CreateItem(models.ChannelInbox, "durable pause", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner = armGoal(t, st, owner)
+	s.pauseDispatches()
+	// A new supervisor has no process-local pause state.
+	restarted := &Supervisor{store: st, queue: make(chan enqueueMsg, 1)}
+	if !restarted.DispatchesPaused() {
+		t.Fatal("restart lost goal pause")
+	}
+	if _, err := st.AddTurn(owner.ID, models.ActorUser, "please continue"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := st.GetItem(owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Goal.Prompt != owner.Goal.Prompt || !current.Goal.Paused {
+		t.Fatal("steering replaced goal or cleared pause")
+	}
+	if restarted.ToggleDispatchPause() {
+		t.Fatal("P did not resume durable pause")
+	}
+	current, err = st.GetItem(owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Goal.Paused || current.Goal.Prompt != owner.Goal.Prompt || !current.Goal.StartedAt.Equal(owner.Goal.StartedAt) {
+		t.Fatal("resume changed initiating goal")
 	}
 }

@@ -3,6 +3,11 @@
 Shift+Tab cycles **CHAT → CODE → GOAL → CHAT**, including on backlogged items.
 When another item owns GOAL (armed or active), the cycle skips GOAL.
 Selecting GOAL arms it; the next user turn supplies the goal and starts work.
+If the item already has a running CODE dispatch, that dispatch finishes in
+CODE mode. Selecting GOAL alone leaves the item armed, waiting for a prompt.
+If you submit the goal prompt while CODE is still running, the goal dispatch
+waits for that dispatch to finish, then starts in GOAL mode with the saved
+prompt. The CODE dispatch's final reply does not consume or cancel the goal.
 Submitting that turn requires a live item; backlogged, proposed, and archived
 items reject goal submissions. In the TUI, a rejected turn stays in the composer
 so you can change modes or activate the item before retrying.
@@ -13,8 +18,14 @@ the current view. Selecting GOAL alone does not show a navigation badge.
 
 The initiating user turn is saved with the item and repeated in every fresh
 or resumed dispatch, independently of conversation-history limits. Later
-user turns steer the work without replacing that initiating text. The
-supervisor continues dispatching the item when a provider turn finishes,
+user turns steer the work without replacing that initiating text. The current
+dispatch finishes normally; messages submitted while it runs are
+batched in order into the next dispatch on that item, which still runs in
+GOAL mode. This includes messages sent before or after the current agent's
+item reply, while its provider turn is still running. Messages do not get
+injected into the running provider turn.
+
+The supervisor continues dispatching the item when a provider turn finishes,
 including when the agent forgets to post a reply. The agent can checkpoint
 by posting the usual item reply; it does not need to request continuation.
 Ostraka trusts the agent to decide when the goal is complete.
@@ -68,14 +79,20 @@ batch to 12,000 characters of turn content; truncated turns point back to the
 child for the full text. Child-owned goals do not notify their parent.
 Outside active root goals, child turns do not create parent notifications.
 
-`P` pauses/resumes new dispatches. Ctrl+C interrupts only the selected item.
+`P` pauses/resumes new dispatches. While paused, a full-width yellow header
+replaces the navigation tabs with `PAUSED · P resume · No new work starts`.
+Running turns can still finish. The warning remains visible across item,
+project, and review views, with pause and resume text first on narrow screens.
+Ctrl+C interrupts only the selected item.
 While other items are running, Ctrl+C on an idle item or in a project/review
 view does nothing. Interrupting a running item during an active goal pauses
 new dispatches, preventing immediate relaunch. When no turns are running,
 Ctrl+C quits.
 A goal provider failure also pauses dispatches to avoid an error loop; inspect
-the existing warning, recover, then resume with `P`. Pausing is process-local.
-The durable goal survives supervisor shutdown and resumes when Ostraka next
+the existing warning, recover, then resume with `P`. Pauses during an active goal are saved with the goal and survive restart.
+Resume with `P`; no new user turn or restatement of the goal is required.
+Later user turns preserve the initiating goal text. Pauses without an active
+goal remain process-local. An unpaused durable goal resumes when Ostraka next
 runs, until it is explicitly ended. Scheduling works only while Ostraka runs.
 
 This version implements continuous goal dispatches. Delayed wakeups, event

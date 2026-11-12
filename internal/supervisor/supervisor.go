@@ -259,12 +259,28 @@ func (s *Supervisor) Busy() (string, bool) {
 }
 
 // DispatchesPaused reports whether the scheduler is holding queued dispatches.
-// A pause is process-local and does not interrupt provider turns already in
+// Goal pauses are durable and do not interrupt provider turns already in
 // progress.
 func (s *Supervisor) DispatchesPaused() bool {
 	s.pauseMu.Lock()
 	defer s.pauseMu.Unlock()
-	return s.dispatchPaused
+	return s.dispatchPaused || s.goalPaused()
+}
+
+func (s *Supervisor) goalPaused() bool {
+	if s.store == nil {
+		return false
+	}
+	goal, found, err := s.store.GoalItem()
+	return err == nil && found && goal.Goal != nil && goal.Goal.Paused
+}
+
+func (s *Supervisor) persistGoalPause(paused bool) {
+	if s.store != nil {
+		if err := s.store.SetGoalPaused(paused); err != nil {
+			s.logger.Printf("cannot persist goal pause: %v", err)
+		}
+	}
 }
 
 // ToggleDispatchPause pauses or resumes new dispatches and returns the new
@@ -272,7 +288,8 @@ func (s *Supervisor) DispatchesPaused() bool {
 // if the queue is full, its existing messages will wake the same loop.
 func (s *Supervisor) ToggleDispatchPause() bool {
 	s.pauseMu.Lock()
-	s.dispatchPaused = !s.dispatchPaused
+	s.dispatchPaused = !(s.dispatchPaused || s.goalPaused())
+	s.persistGoalPause(s.dispatchPaused)
 	paused := s.dispatchPaused
 	s.pauseMu.Unlock()
 	select {
@@ -287,6 +304,7 @@ func (s *Supervisor) ToggleDispatchPause() bool {
 func (s *Supervisor) pauseDispatches() {
 	s.pauseMu.Lock()
 	s.dispatchPaused = true
+	s.persistGoalPause(true)
 	s.pauseMu.Unlock()
 	select {
 	case s.queue <- enqueueMsg{control: true}:
@@ -863,7 +881,7 @@ func (s *Supervisor) run() {
 			}
 		}
 		s.pauseMu.Lock()
-		if !s.dispatchPaused && goalErr == nil {
+		if !s.dispatchPaused && !s.goalPaused() && goalErr == nil {
 			for i, msg := range pending {
 				if !msg.goalStartedAt.IsZero() && (!goalActive || goal.ID != msg.itemID || !goal.Goal.StartedAt.Equal(msg.goalStartedAt)) {
 					pending = append(pending[:i], pending[i+1:]...)
