@@ -407,3 +407,43 @@ func TestAttachedBrowserCanChangeNextModelWithoutQueuing(t *testing.T) {
 		t.Fatal("unknown provider accepted")
 	}
 }
+
+func TestGoResumesWithoutAddingTurn(t *testing.T) {
+	for _, status := range []models.Status{models.StatusActive, models.StatusPendingUser, models.StatusPendingAgent, models.StatusAgentAcknowledged, models.StatusBacklog, models.StatusProposed, models.StatusArchived} {
+		t.Run(string(status), func(t *testing.T) {
+			s := testServer(t)
+			item, err := s.Store.CreateItem(models.ChannelInbox, "Continue", "Context", models.TypeThread, models.StatusActive, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.Store.AddTurn(item.ID, models.ActorAgent, "Ready"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.Store.SetStatus(item.ID, status); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Store.SaveDraft(item.ID, "Unsent instructions"); err != nil {
+				t.Fatal(err)
+			}
+			w := request(t, s, `{"op":"go","id":"`+item.ID+`"}`, "")
+			if w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			got, err := s.Store.GetItem(item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := status
+			if status == models.StatusActive || status == models.StatusPendingUser {
+				want = models.StatusPendingAgent
+			}
+			if got.Status != want || len(got.Turns) != 1 || got.Turns[0].Actor != models.ActorAgent {
+				t.Fatalf("unexpected Go result: %+v", got)
+			}
+			draft, err := s.Store.LoadDraft(item.ID)
+			if err != nil || draft != "Unsent instructions" {
+				t.Fatalf("Go changed the draft: %q, %v", draft, err)
+			}
+		})
+	}
+}

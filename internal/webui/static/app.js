@@ -750,6 +750,11 @@
         location.hash = "reviews";
       }),
     );
+    if (["active", "pending-user"].includes(i.Status)) {
+      const go = button("Go", () => action("go", { id: i.ID }));
+      go.title = "Continue this conversation without adding a message";
+      toolbar.append(go);
+    }
     if (state.supervised && i.Status === "agent-acknowledged")
       toolbar.append(
         button("Stop", () => action("interrupt", { id: i.ID }), "danger"),

@@ -94,6 +94,19 @@ func (s *Server) apply(a action) (any, error) {
 		}
 		_ = st.ClearDraft(a.ID)
 		return item, nil
+	case "go":
+		item, e := st.GetItem(a.ID)
+		if e != nil {
+			return nil, e
+		}
+		// Go resumes idle live work; parked items have a separate start action.
+		if item.Status != models.StatusActive && item.Status != models.StatusPendingUser {
+			return item, nil
+		}
+		if e := s.enqueue(a.ID); e != nil {
+			return nil, e
+		}
+		return st.GetItem(a.ID)
 	case "start":
 		if _, e := st.SetStatus(a.ID, models.StatusPendingAgent); e != nil {
 			return nil, e

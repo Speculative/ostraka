@@ -1405,6 +1405,20 @@ func (m model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// item parked there — it must stay reachable, not just tidy.
 		m.showBacklog = !m.showBacklog
 		return m.requestItemsLoad(m.view, m.showBacklog)
+	case "G":
+		if m.projectPane != 0 || m.view.archive || m.draftSelected || m.selected >= len(m.items) {
+			return m, nil
+		}
+		item := m.items[m.selected]
+		if !dispatchable(item.Status) || item.Status == models.StatusPendingAgent || item.Status == models.StatusAgentAcknowledged {
+			return m, nil
+		}
+		optimistic := item
+		optimistic.Status = models.StatusPendingAgent
+		m.itemsLoadGeneration++
+		m.err = nil
+		m.replaceItemSnapshot(optimistic)
+		return m, setStatusCmd(m.store, item, models.StatusPendingAgent, true)
 	case "g":
 		return m.beginGroupEdit()
 	case "v":
@@ -3615,6 +3629,7 @@ func shortcutHelpContent(width int) string {
 			{"c", "Create a subthread under the selected item."},
 			{"t / Enter", "Write a turn on the selected item, or reopen its draft."},
 			{"s", "Change status; on a proposed item, start it."},
+			{"G", "Go: dispatch the selected live item without adding a turn."},
 			{"P", "Pause queued dispatches while batching item changes; active turns continue."},
 			{"Shift+Tab", "Cycle the selected item through CHAT → CODE → GOAL while navigating or writing a turn. Send a user turn to start a goal; cycling away ends it."},
 			{"S", "Choose a fresh agent session, model, and effort."},
@@ -4378,14 +4393,14 @@ func (m model) renderFooter() string {
 			text = "j/k preview move  enter/v commit  esc cancel  ? help"
 			break
 		}
-		text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  S session  t turn  1-4 view  g group  b backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
+		text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  G go  S session  t turn  1-4 view  g group  b backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
 		if itemID := m.selectedID(); itemID != "" && m.sup.SessionIsStale(itemID) {
-			text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  S fresh context recommended  t turn  1-4 view  g group  b backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
+			text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  G go  S fresh context recommended  t turn  1-4 view  g group  b backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
 		}
 		if m.showBacklog {
-			text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  S session  t turn  1-4 view  g group  b hide backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
+			text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  G go  S session  t turn  1-4 view  g group  b hide backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
 			if itemID := m.selectedID(); itemID != "" && m.sup.SessionIsStale(itemID) {
-				text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  S fresh context recommended  t turn  1-4 view  g group  b hide backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
+				text = "←/→/h/l focus  ↑/↓/j/k select  f copy view  q quit  ctrl+c interrupt  a add  c subthread  m move  s status  G go  S fresh context recommended  t turn  1-4 view  g group  b hide backlog  v reorder/prioritize  space fold  pgup/pgdn scroll  r refresh  ? help"
 			}
 		}
 	}

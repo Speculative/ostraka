@@ -197,6 +197,10 @@ const input = (node, value) => {
     d.querySelector(".detail-header h2").textContent,
     "First conversation",
   );
+  clickText(d.querySelector(".detail-header"), "Go");
+  await wait();
+  assert.deepEqual(calls.find((c) => c.op === "go"), { op: "go", id: "root" });
+  assert.equal(calls.filter((c) => c.op === "turn").length, 0);
   assert.equal(d.querySelectorAll(".item-row").length, 4);
   assert.ok(d.querySelector(".markdown strong"));
   assert.equal(d.querySelector(".trace").textContent, "Progress text");
