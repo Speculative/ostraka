@@ -94,4 +94,5 @@ Carthage setup details.
 
 Goal mode keeps one item working until the agent explicitly ends its loop.
 Use Shift+Tab to select GOAL, then send its initiating user turn. See
-[goal mode](docs/goals.md) for queueing, child delegation, and controls.
+[goal mode](docs/goals.md) for child delegation and controls, and
+[dispatch and status](docs/dispatch.md) for activation, waiting, and retry.

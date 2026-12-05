@@ -186,7 +186,6 @@ const queueCapacity = 64
 
 type enqueueMsg struct {
 	itemID        string
-	activity      bool
 	pending       bool
 	control       bool
 	mode          models.AgentMode
@@ -218,11 +217,9 @@ type Supervisor struct {
 	started  bool
 	done     chan struct{}
 
-	busy           busyGuard
-	queueMu        sync.Mutex
-	activityQueued map[string]bool
-	activityBusy   map[string]bool
-	pendingQueued  map[string]bool
+	busy          busyGuard
+	queueMu       sync.Mutex
+	pendingQueued map[string]bool
 
 	pauseMu        sync.Mutex
 	dispatchPaused bool
@@ -651,80 +648,28 @@ func (s *Supervisor) enqueuePending(itemID string) {
 	}
 }
 
-func (s *Supervisor) enqueueActivity(itemID string) {
-	s.queueMu.Lock()
-	if s.activityQueued == nil {
-		s.activityQueued = make(map[string]bool)
-	}
-	if s.activityQueued[itemID] {
-		s.queueMu.Unlock()
-		return
-	}
-	s.activityQueued[itemID] = true
-	s.queueMu.Unlock()
-	select {
-	case s.queue <- enqueueMsg{itemID: itemID, activity: true}:
-	default:
-		s.queueMu.Lock()
-		delete(s.activityQueued, itemID)
-		s.queueMu.Unlock()
-		s.logger.Printf("queue full, dropping activity dispatch for item %s", itemID)
-	}
+// EnqueuePendingActivityRoots wakes the scheduler after a filesystem event.
+func (s *Supervisor) EnqueuePendingActivityRoots() {
+	s.wakeScheduler()
 }
 
-// EnqueuePendingActivityRoots wakes roots affected by child closure events. It is safe to call after every
-// filesystem notification; queue de-duplication keeps a burst of writes from
-// launching duplicate runs.
-func (s *Supervisor) EnqueuePendingActivityRoots() {
+func (s *Supervisor) queueChildActivity() bool {
 	defer debuglog.Span("supervisor.scan")()
-	s.wakeScheduler()
-	if s.store == nil {
-		return
-	}
-	items, err := s.store.ListItemSummaries(store.ListOpts{})
+	parent := ""
+	items, err := s.store.ListItemSummaries(store.ListOpts{Parent: &parent})
 	if err != nil {
 		s.logger.Printf("cannot scan activity roots: %v", err)
-		return
+		return false
 	}
+	queued := false
 	for _, root := range items {
-		if root.Parent != "" || root.DispatchHeld || root.Status == models.StatusBacklog || models.TerminalStatuses[root.Status] || root.Status == models.StatusProposed {
-			continue
-		}
-		activities, err := s.store.PendingActivities(root.ID)
+		wake, err := s.store.QueueChildActivity(root.Item)
 		if err != nil {
-			s.logger.Printf("cannot read activities for %s: %v", root.ID, err)
-			continue
+			s.logger.Printf("cannot queue root %s for child activity: %v", root.ID, err)
 		}
-		shouldWake := false
-		for _, activity := range activities {
-			if activity.Actor == models.ActorAgent {
-				continue
-			}
-			if activity.Type == store.ActivitySubthreadClosed || activity.Type == store.ActivitySubthreadDeleted {
-				shouldWake = true
-				break
-			}
-		}
-		if !shouldWake {
-			continue
-		}
-		s.queueMu.Lock()
-		busy := s.activityBusy[root.ID]
-		s.queueMu.Unlock()
-		if busy {
-			// The dispatch will rescan after it finishes. This suppresses the
-			// repeated fsnotify writes caused by one activity journal update,
-			// while still allowing genuinely new events to queue a follow-up.
-			continue
-		}
-		if root.Status != models.StatusPendingAgent && root.Status != models.StatusAgentAcknowledged {
-			if _, err := s.store.SetStatusBy(root.ID, models.StatusPendingAgent, models.ActorAgent); err != nil {
-				s.logger.Printf("cannot queue root %s for child activity: %v", root.ID, err)
-				continue
-			}
-		}
-		s.enqueueActivity(root.ID)
+		queued = queued || wake
 	}
+	return queued
 }
 
 func (s *Supervisor) run() {
@@ -736,10 +681,13 @@ func (s *Supervisor) run() {
 	codeActive := false
 	var pending []enqueueMsg
 	rescanPending := true
+	rescanActivity := true
 	// Poll the store for durable requests even without a watcher notification.
 	// A goal can also continue from pending-user.
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	activityTicker := time.NewTicker(2 * time.Second)
+	defer activityTicker.Stop()
 
 	finish := func(result dispatchResult) {
 		delete(activeItems, result.itemID)
@@ -775,6 +723,11 @@ func (s *Supervisor) run() {
 			continue
 		}
 
+		if rescanActivity && s.store != nil {
+			rescanActivity = false
+			queued := s.queueChildActivity()
+			rescanPending = rescanPending || queued
+		}
 		started := false
 		s.pauseMu.Lock()
 		var goal models.Item
@@ -889,26 +842,24 @@ func (s *Supervisor) run() {
 			continue
 		case <-ticker.C:
 			rescanPending = true
+		case <-activityTicker.C:
+			rescanActivity = true
 		case result := <-finished:
 			finish(result)
+			rescanActivity = true
 		case msg, ok := <-s.queue:
 			if !ok {
 				return
 			}
 			if msg.control {
+				rescanActivity = true
 				continue
-			}
-			if msg.activity {
-				s.queueMu.Lock()
-				delete(s.activityQueued, msg.itemID)
-				s.queueMu.Unlock()
 			}
 			if msg.pending {
 				s.queueMu.Lock()
 				delete(s.pendingQueued, msg.itemID)
 				s.queueMu.Unlock()
 			}
-			msg.mode = s.modeForItem(msg.itemID)
 			duplicate := false
 			for i, queued := range pending {
 				if s.store != nil && queued.itemID == msg.itemID {
@@ -933,15 +884,6 @@ type dispatchResult struct {
 	mode   models.AgentMode
 }
 
-func (s *Supervisor) modeForItem(itemID string) models.AgentMode {
-	if s.store != nil {
-		if item, err := s.store.GetItem(itemID); err == nil {
-			return models.NormalizeAgentMode(item.Mode)
-		}
-	}
-	return models.AgentModeCode
-}
-
 func (s *Supervisor) finishDispatch(itemID string, status models.Status, held bool) {
 	if s.store != nil {
 		if err := s.store.FinishDispatch(itemID, status, held); err != nil {
@@ -955,18 +897,6 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	var beforeTurns int
 	var dispatchItem models.Item
 	haveDispatchItem := false
-	s.queueMu.Lock()
-	if s.activityBusy == nil {
-		s.activityBusy = make(map[string]bool)
-	}
-	s.activityBusy[msg.itemID] = true
-	s.queueMu.Unlock()
-	defer func() {
-		s.queueMu.Lock()
-		delete(s.activityBusy, msg.itemID)
-		s.queueMu.Unlock()
-		s.EnqueuePendingActivityRoots()
-	}()
 	if s.store == nil {
 		s.logger.Printf("item %s: no store available", msg.itemID)
 	}

@@ -888,6 +888,9 @@ func (s *Store) setStatusLocked(id string, status models.Status, actor models.Ac
 	oldStatus := item.Status
 	item.Status = status
 	item.DispatchHeld = false
+	if activate && (status == models.StatusPendingUser || status == models.StatusBacklog || models.TerminalStatuses[status]) {
+		item.ActivityWakeAfter = time.Now().UTC()
+	}
 	newPath := s.itemPath(item)
 	if err := WriteItem(item, newPath); err != nil {
 		return models.Item{}, err

@@ -51,6 +51,7 @@ const calls = [],
   saved = {},
   source = {};
 let retainedPartials = [];
+let dispatchRunning = false;
 let sessionSelection = {
   provider: "codex",
   model: "test",
@@ -87,6 +88,7 @@ w.fetch = async (path, options) => {
       partials: retainedPartials,
       live: "Progress text",
       live_active: true,
+      dispatch_running: dispatchRunning,
       session: sessionSelection,
       error: "",
     };
@@ -246,14 +248,17 @@ const input = (node, value) => {
     assert.equal(d.querySelector("#session-label").textContent, expected);
     assert.equal(d.querySelector("#session-label").title, expected);
   }
-  state.items[0].Status = "agent-acknowledged";
+  state.items[0].Status = "pending-agent";
+  dispatchRunning = true;
   source.change();
   await wait(280);
   assert.equal(
     d.querySelector("#session-label").textContent,
     "Current: codex · Provider default (running)",
   );
+  assert.ok([...d.querySelectorAll("button")].some((b) => b.textContent === "Stop"));
   state.items[0].Status = "active";
+  dispatchRunning = false;
   assert.equal(
     [...d.querySelectorAll("button")].some(
       (b) => b.textContent === "Start agent",

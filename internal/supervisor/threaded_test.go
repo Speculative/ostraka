@@ -46,7 +46,7 @@ func TestChildActivityDispatchIncludesAndHandlesEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.store, h.rootID = st, root.ID
-	s.dispatch(enqueueMsg{itemID: root.ID, activity: true})
+	s.dispatch(enqueueMsg{itemID: root.ID})
 	if !strings.Contains(h.prompt, "subthread.closed") || !strings.Contains(h.prompt, child.ID) {
 		t.Fatalf("activity prompt = %q", h.prompt)
 	}
@@ -66,7 +66,7 @@ func TestAgentChildActivityDoesNotWakeItsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.EnqueuePendingActivityRoots()
+	s.queueChildActivity()
 	got, err := st.GetItem(root.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestStaleActivityDispatchDoesNotLaunchSecondTurn(t *testing.T) {
 	// queued for a follow-up. The queued activity message is then stale and
 	// must not launch another provider turn after the first one replies.
 	s.dispatch(enqueueMsg{itemID: root.ID})
-	s.dispatch(enqueueMsg{itemID: root.ID, activity: true})
+	s.dispatch(enqueueMsg{itemID: root.ID})
 
 	if h.calls != 1 {
 		t.Fatalf("harness calls = %d, want one after stale activity dispatch", h.calls)
@@ -193,4 +193,34 @@ func TestChildActivityDuringDispatchQueuesOneSerializedFollowUp(t *testing.T) {
 	if maxActive != 1 {
 		t.Fatalf("maximum concurrent harness calls = %d, want 1", maxActive)
 	}
+}
+
+func TestSchedulerPollsExternalChildClosure(t *testing.T) {
+	h := &goalHarness{calls: make(chan goalCall, 2)}
+	s, st := newStoreBackedSupervisor(t, h)
+	root, err := st.CreateItem(models.ChannelInbox, "root", "body", models.TypeThread, models.StatusPendingUser, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.CreateSubthread(root.ID, "child", "body", models.TypeThread, models.StatusActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer s.Shutdown()
+	// Give the scheduler time to do its startup scan. The write below has no
+	// watcher notification, as with the web-owned supervisor.
+	select {
+	case call := <-h.calls:
+		t.Fatalf("unexpected dispatch before closure: %s", call.id)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if _, err := st.SetStatus(child.ID, models.StatusArchived); err != nil {
+		t.Fatal(err)
+	}
+	call := nextGoalCall(t, h)
+	if call.id != root.ID || !strings.Contains(call.prompt, store.ActivitySubthreadClosed) {
+		t.Fatalf("closure did not wake root: %+v", call)
+	}
+	close(call.release)
 }

@@ -188,8 +188,9 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, e)
 		return
 	}
-	live, active := supervisor.ReadLiveState(s.Store.Root, id)
-	if item.Status != models.StatusAgentAcknowledged {
+	live, active, startedAt := supervisor.ReadLiveSnapshot(s.Store.Root, id)
+	running := active && (item.Status == models.StatusAgentAcknowledged || !item.DispatchAcknowledgedAt.IsZero())
+	if !running || item.HasAgentReplySince(startedAt) {
 		live = ""
 		active = false
 	}
@@ -216,7 +217,7 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	if s.Supervisor != nil {
 		dispatchError, _ = s.Supervisor.DispatchError(id)
 	}
-	respond(w, map[string]any{"item": item, "activities": activities, "partials": partials, "live": live, "live_active": active, "draft": draft, "body_html": markdown(item.Body), "turns_html": turnsHTML, "session": session, "session_warning": sessionWarning, "error": dispatchError}, nil)
+	respond(w, map[string]any{"item": item, "activities": activities, "partials": partials, "live": live, "live_active": active, "dispatch_running": running, "draft": draft, "body_html": markdown(item.Body), "turns_html": turnsHTML, "session": session, "session_warning": sessionWarning, "error": dispatchError}, nil)
 }
 
 // A metadata fingerprint observes atomic replacements and external CLI/TUI

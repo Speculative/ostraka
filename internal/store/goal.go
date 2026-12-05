@@ -153,6 +153,9 @@ func (s *Store) FinishDispatch(itemID string, status models.Status, held bool) e
 	} else if item.DispatchAcknowledgedAt.IsZero() {
 		return nil
 	}
+	if item.DispatchAcknowledgedAt.After(item.ActivityWakeAfter) {
+		item.ActivityWakeAfter = item.DispatchAcknowledgedAt
+	}
 	item.DispatchAcknowledgedAt = time.Time{}
 	return WriteItem(item, s.itemPath(item))
 }

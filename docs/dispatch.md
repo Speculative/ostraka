@@ -1,0 +1,42 @@
+# Dispatch and status
+
+Set an existing item to **Active** in the TUI, web app, or
+`ostraka item status <id> active` to apply the same transition. Creating an
+item as Active keeps it idle until you submit a turn or explicitly queue it.
+One exception is an agent-created Active child delegated under a running
+root goal, which starts queued.
+
+| Current state | Effect of selecting Active |
+| --- | --- |
+| Active or Pending User with an unanswered user message or only the opening description | Queues a dispatch. |
+| Active or Pending User with an agent reply last | Leaves the item Active and idle. Use TUI `G` or web **Go** to continue without a new message. |
+| Queued (`pending-agent`) | Keeps the request queued and releases any retry hold. |
+| Working (`agent-acknowledged`) | Leaves the current turn running. Sending a message queues a follow-up. |
+| Held after a provider failure | Releases the hold and queues a retry. Resolve any displayed authentication or provider error first. |
+| Backlog, Proposed, or Archived | Reopens the item and applies the conversation rule above. Reopen an archived parent before activating its child. |
+
+A user turn on a live item is saved together with its dispatch request. Turns
+on parked or archived items stay quiet. An agent reply for a running turn
+hands the conversation back while preserving newer requests. Several
+messages sent before the next admission can share one dispatch.
+
+## Queued work waiting to start
+
+| Scheduler state | What happens |
+| --- | --- |
+| No supervisor running | The saved request waits for the TUI or `ostraka web --supervise` to start. |
+| Dispatches paused | Saved requests wait for `P` in the TUI or **Resume** in the supervising browser. Ending a paused goal releases that goal's pause. |
+| Code slot occupied | Code and goal requests wait for the running code or goal turn to finish. Chat work can overlap. Each item has at most one running turn. |
+| Goal armed | That item waits for its initiating user message or for a switch out of GOAL. Other items can still dispatch. |
+| Goal active | A root goal admits its own item and direct children. A child goal admits only its own item. Unrelated work remains queued until the goal ends. |
+| Failed or interrupted turn | A provider failure holds its request for retry. Authentication failures return to Pending User. A deliberate Stop returns unanswered work to Pending User unless a newer request is queued. An active goal uses its pause control. |
+| Shutdown or missed notification | Startup and polling rediscover saved requests. Work interrupted by supervisor shutdown remains queued unless it already received an agent reply or changed status. |
+
+User-authored child closures and deletions can wake a live root. Polling also
+detects changes made outside the supervising interface. A newer closure can
+wake a root held after an earlier attempt. Older events remain available on
+the next explicit dispatch even when a manual status change or failed
+attempt suppresses their automatic wake. An active goal receives child
+notifications on its normal continuation.
+
+See [Goal mode](goals.md) for the controls and the scope of a goal.

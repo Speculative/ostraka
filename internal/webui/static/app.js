@@ -755,7 +755,7 @@
       go.title = "Continue this conversation without adding a message";
       toolbar.append(go);
     }
-    if (state.supervised && i.Status === "agent-acknowledged")
+    if (state.supervised && data.dispatch_running)
       toolbar.append(
         button("Stop", () => action("interrupt", { id: i.ID }), "danger"),
       );
@@ -818,7 +818,7 @@
       ["provider", "model", "effort"].some(
         (key) => (session.current[key] || "") !== (session[key] || ""),
       );
-    sessionLabel.textContent = `${modelChanged ? "Next turn" : "Current"}: ${describe(session)}${!modelChanged && i.Status === "agent-acknowledged" ? " (running)" : ""}`;
+    sessionLabel.textContent = `${modelChanged ? "Next turn" : "Current"}: ${describe(session)}${!modelChanged && data.dispatch_running ? " (running)" : ""}`;
     sessionLabel.title = sessionLabel.textContent;
   }
   function markdown(html, fallback) {
@@ -857,6 +857,7 @@
       data.partials,
       data.live,
       data.live_active,
+      data.dispatch_running,
       data.error,
       data.session_warning,
     ]);

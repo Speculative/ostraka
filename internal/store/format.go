@@ -24,6 +24,7 @@ var mentionRe = regexp.MustCompile(`(^|[^A-Za-z0-9_-])@([A-Za-z0-9]+(-[A-Za-z0-9
 
 type frontmatter struct {
 	DispatchAcknowledgedAt time.Time        `yaml:"dispatch_acknowledged_at,omitempty"`
+	ActivityWakeAfter      time.Time        `yaml:"activity_wake_after,omitempty"`
 	DispatchHeld           bool             `yaml:"dispatch_held,omitempty"`
 	ID                     string           `yaml:"id"`
 	Channel                string           `yaml:"channel"`
@@ -221,6 +222,7 @@ func parseItemData(path string, data []byte) (models.Item, error) {
 
 	item := models.Item{
 		DispatchAcknowledgedAt: fm.DispatchAcknowledgedAt,
+		ActivityWakeAfter:      fm.ActivityWakeAfter,
 		DispatchHeld:           fm.DispatchHeld,
 		ID:                     fm.ID,
 		Channel:                channel,
@@ -252,6 +254,7 @@ func WriteItem(item models.Item, path string) error {
 	item.Mode = models.NormalizeAgentMode(item.Mode)
 	fm := frontmatter{
 		DispatchAcknowledgedAt: item.DispatchAcknowledgedAt,
+		ActivityWakeAfter:      item.ActivityWakeAfter,
 		DispatchHeld:           item.DispatchHeld,
 		ID:                     item.ID,
 		Channel:                string(item.Channel),

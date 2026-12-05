@@ -463,3 +463,47 @@ func TestWebActivationSavesPendingDispatchWithoutSupervisor(t *testing.T) {
 		t.Fatalf("web activation status = %s, err = %v", got.Status, err)
 	}
 }
+
+func TestWebShowsRunningDispatchWhenFollowUpIsQueued(t *testing.T) {
+	s := testServer(t)
+	item, err := s.Store.CreateItem(models.ChannelInbox, "working", "body", models.TypeThread, models.StatusPendingAgent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Store.AcknowledgeDispatch(item.ID, time.Time{}); err != nil || !ok {
+		t.Fatalf("acknowledge = %v, err = %v", ok, err)
+	}
+	liveDir := filepath.Join(s.Store.Root, "supervisor")
+	if err := os.MkdirAll(liveDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(liveDir, "live-"+item.ID+".txt")
+	if err := os.WriteFile(livePath, []byte("running trace"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.AddTurn(item.ID, models.ActorUser, "follow up on this"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantTrace bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "http://localhost/api/items/"+item.ID, nil)
+		s.Handler().ServeHTTP(w, r)
+		var detail struct {
+			Item            models.Item
+			LiveActive      bool `json:"live_active"`
+			DispatchRunning bool `json:"dispatch_running"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.Item.Status != models.StatusPendingAgent || !detail.DispatchRunning || detail.LiveActive != wantTrace {
+			t.Fatalf("detail = %+v, want trace = %v", detail, wantTrace)
+		}
+	}
+	check(true)
+	if _, err := s.Store.AddTurn(item.ID, models.ActorAgent, "initial reply"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

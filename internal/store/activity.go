@@ -89,6 +89,58 @@ func (s *Store) PendingActivities(rootID string) ([]models.Activity, error) {
 	return pending, nil
 }
 
+// QueueChildActivity checks and saves a root wake under the same lock as
+// lifecycle changes. The summary filters out journals unlikely to need a write.
+func (s *Store) QueueChildActivity(root models.Item) (bool, error) {
+	if !canWakeForChildActivity(root) {
+		return false, nil
+	}
+	activities, err := s.ListActivities(root.ID)
+	if err != nil || !hasChildWake(root, activities) {
+		return false, err
+	}
+	unlock, err := s.lockItems()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	root, err = s.GetItem(root.ID)
+	if err != nil || !canWakeForChildActivity(root) {
+		return false, err
+	}
+	activities, err = s.ListActivities(root.ID)
+	if err != nil || !hasChildWake(root, activities) {
+		return false, err
+	}
+	root.Status = models.StatusPendingAgent
+	root.DispatchHeld = false
+	if err := WriteItem(root, s.itemPath(root)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func canWakeForChildActivity(item models.Item) bool {
+	return item.Parent == "" && item.Goal == nil &&
+		models.AcceptsDispatchRequest(item.Status) && item.Status != models.StatusAgentAcknowledged &&
+		item.DispatchAcknowledgedAt.IsZero() && (item.Status != models.StatusPendingAgent || item.DispatchHeld)
+}
+
+func hasChildWake(item models.Item, activities []models.Activity) bool {
+	// A hold saved before the wake cutoff existed still needs manual retry.
+	if item.DispatchHeld && item.ActivityWakeAfter.IsZero() {
+		return false
+	}
+	for _, event := range activities {
+		if !event.Handled && event.Actor != models.ActorAgent &&
+			(item.ActivityWakeAfter.IsZero() || event.Timestamp.After(item.ActivityWakeAfter)) &&
+			(event.Type == ActivitySubthreadClosed || event.Type == ActivitySubthreadDeleted) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) markActivities(rootID string, ids map[string]bool) error {
 	activities, err := s.ListActivities(rootID)
 	if err != nil {

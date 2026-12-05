@@ -242,6 +242,19 @@ type ItemProjection struct {
 	LastAgentActivity time.Time
 }
 
+// HasAgentReplySince reports whether the current trace has a posted reply.
+func (item Item) HasAgentReplySince(startedAt time.Time) bool {
+	if startedAt.IsZero() {
+		return false
+	}
+	for i := len(item.Turns) - 1; i >= 0; i-- {
+		if item.Turns[i].Actor == ActorAgent {
+			return !item.Turns[i].Timestamp.Before(startedAt)
+		}
+	}
+	return false
+}
+
 // StatusOnActivation preserves running work and queues an unanswered item.
 func (item Item) StatusOnActivation() Status {
 	switch item.Status {
@@ -265,6 +278,9 @@ type Item struct {
 	Projection *ItemProjection `json:"-"`
 
 	DispatchAcknowledgedAt time.Time
+	// ActivityWakeAfter limits automatic child wakes. Older notifications
+	// remain available when the item is explicitly dispatched.
+	ActivityWakeAfter time.Time
 	// DispatchHeld keeps an unsuccessful request pending until it is retried.
 	DispatchHeld bool
 	ID           string

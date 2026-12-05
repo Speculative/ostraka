@@ -5787,13 +5787,8 @@ func liveTraceSnapshot(s *store.Store, item models.Item) (string, bool, time.Tim
 		return "", false, time.Time{}
 	}
 	live, active, startedAt := supervisor.ReadLiveSnapshot(s.Root, item.ID)
-	if active && !startedAt.IsZero() {
-		for i := len(item.Turns) - 1; i >= 0; i-- {
-			turn := item.Turns[i]
-			if turn.Actor == models.ActorAgent && !turn.Timestamp.Before(startedAt) {
-				return "", false, time.Time{}
-			}
-		}
+	if active && item.HasAgentReplySince(startedAt) {
+		return "", false, time.Time{}
 	}
 	return strings.TrimSpace(live), active, startedAt
 }

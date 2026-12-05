@@ -530,3 +530,80 @@ func TestEndedDispatchDoesNotReuseTiming(t *testing.T) {
 		t.Fatal("ended dispatch timing reused")
 	}
 }
+
+func TestChildActivityWakeRespectsHoldAndManualStatus(t *testing.T) {
+	s := goalStore(t)
+	root := goalTestItem(t, s, "")
+	child := goalTestItem(t, s, root.ID)
+	closeChild := func(id string) {
+		t.Helper()
+		if _, err := s.ChangeStatusBy(id, models.StatusArchived, models.ActorUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkWake := func(snapshot models.Item, want bool) {
+		t.Helper()
+		if got, err := s.QueueChildActivity(snapshot); err != nil || got != want {
+			t.Fatalf("child wake = %v, err = %v, want %v", got, err, want)
+		}
+	}
+	readRoot := func() models.Item {
+		t.Helper()
+		item, err := s.GetItem(root.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	closeChild(child.ID)
+	checkWake(root, true)
+	ok, err := s.AcknowledgeDispatch(root.ID, time.Time{})
+	if err != nil || !ok {
+		t.Fatalf("acknowledge = %v, err = %v", ok, err)
+	}
+	if err := s.FinishDispatch(root.ID, models.StatusPendingAgent, true); err != nil {
+		t.Fatal(err)
+	}
+	held := readRoot()
+	checkWake(held, false)
+	second := goalTestItem(t, s, root.ID)
+	closeChild(second.ID)
+	checkWake(held, true)
+	if got := readRoot(); got.Status != models.StatusPendingAgent || got.DispatchHeld {
+		t.Fatalf("new closure did not release hold: %+v", got)
+	}
+
+	// A stale root snapshot with unhandled closures cannot override a
+	// subsequent explicit handoff. The events remain in the journal.
+	if _, err := s.ChangeStatusBy(root.ID, models.StatusPendingUser, models.ActorUser); err != nil {
+		t.Fatal(err)
+	}
+	checkWake(root, false)
+	events, err := s.PendingActivities(root.ID)
+	closed := 0
+	for _, event := range events {
+		if event.Type == ActivitySubthreadClosed {
+			closed++
+		}
+	}
+	if err != nil || closed != 2 {
+		t.Fatalf("pending closure events = %v, err = %v", events, err)
+	}
+}
+
+func TestDispatchAdmissionRejectsChangedModeWithoutConsumingRequest(t *testing.T) {
+	s := goalStore(t)
+	item := goalTestItem(t, s, "")
+	if _, err := s.SetStatus(item.ID, models.StatusPendingAgent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetMode(item.ID, models.AgentModeChat); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.AdmitDispatch(item.ID, models.AgentModeCode, time.Time{}); err != nil || got.ID != "" {
+		t.Fatalf("stale code slot admitted: %+v, %v", got, err)
+	}
+	if got, err := s.AdmitDispatch(item.ID, models.AgentModeChat, time.Time{}); err != nil || got.Status != models.StatusAgentAcknowledged {
+		t.Fatalf("saved chat request was lost: %+v, %v", got, err)
+	}
+}
