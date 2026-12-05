@@ -5637,7 +5637,28 @@ func (m *model) updateConv() {
 	if m.focus == focusReadingPane && m.convSelection >= 0 && m.convSelection < len(m.convSelectable) {
 		selectedKey = conversationSelectionKey(m.convSelectable[m.convSelection])
 	}
+	live, liveActive, liveStartedAt := liveTraceSnapshot(m.store, item)
+	livePending := liveActive
+	appendLive := func() {
+		if !livePending {
+			return
+		}
+		livePending = false
+		// Body deliberately unstyled — the default foreground is the one
+		// colour guaranteed readable, since it is what every other line of
+		// the conversation already uses. Dimming it made the live feed
+		// invisible on darker terminals, and the green header already marks
+		// the block as transient without tinting the text under it.
+		sb.WriteString("\n\n" + turnRule + "\n" +
+			liveHeaderStyle.Render("agent  ·  working"))
+		if live != "" {
+			sb.WriteString("\n\n" + renderContent(live, w))
+		}
+	}
 	for _, event := range events {
+		if !liveStartedAt.IsZero() && event.time.After(liveStartedAt) {
+			appendLive()
+		}
 		switch event.kind {
 		case conversationTurn:
 			ts := event.turn.Timestamp.Format("2006-01-02 15:04")
@@ -5740,22 +5761,7 @@ func (m *model) updateConv() {
 		}
 	}
 
-	// Live progress from an in-flight dispatch, appended below the last real
-	// turn. The completed buffer is retained separately; this block is only the
-	// still-growing run.
-	live, liveActive := liveTrace(m.store, item)
-	if liveActive {
-		// Body deliberately unstyled — the default foreground is the one
-		// colour guaranteed readable, since it is what every other line of
-		// the conversation already uses. Dimming it made the live feed
-		// invisible on darker terminals, and the green header already marks
-		// the block as transient without tinting the text under it.
-		sb.WriteString("\n\n" + turnRule + "\n" +
-			liveHeaderStyle.Render("agent  ·  working"))
-		if live != "" {
-			sb.WriteString("\n\n" + renderContent(live, w))
-		}
-	}
+	appendLive()
 	// Include the presence marker so an empty live block appearing or
 	// disappearing participates in the viewport's bottom-follow behavior.
 	m.convLive = len(live)
@@ -5801,19 +5807,24 @@ func itemsForIDs(items []models.Item, ids []string) []models.Item {
 // command runs before the provider process finishes, so it is the authoritative
 // end of the transient trace even while the live file still exists.
 func liveTrace(s *store.Store, item models.Item) (string, bool) {
+	live, active, _ := liveTraceSnapshot(s, item)
+	return live, active
+}
+
+func liveTraceSnapshot(s *store.Store, item models.Item) (string, bool, time.Time) {
 	if s == nil {
-		return "", false
+		return "", false, time.Time{}
 	}
 	live, active, startedAt := supervisor.ReadLiveSnapshot(s.Root, item.ID)
 	if active && !startedAt.IsZero() {
 		for i := len(item.Turns) - 1; i >= 0; i-- {
 			turn := item.Turns[i]
 			if turn.Actor == models.ActorAgent && !turn.Timestamp.Before(startedAt) {
-				return "", false
+				return "", false, time.Time{}
 			}
 		}
 	}
-	return strings.TrimSpace(live), active
+	return strings.TrimSpace(live), active, startedAt
 }
 
 type conversationEventKind uint8

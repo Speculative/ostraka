@@ -519,3 +519,34 @@ func TestConversationReplyPrecedesMessageSentDuringDispatch(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 }
+
+func TestLiveProgressPrecedesMessageSentDuringDispatch(t *testing.T) {
+	s, err := store.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	item := models.Item{ID: "live-order", Channel: models.ChannelInbox, Type: models.TypeThread, Status: models.StatusAgentAcknowledged, Created: now.Add(-time.Hour), Title: "Root", Turns: []models.Turn{
+		{Actor: models.ActorUser, Timestamp: now.Add(-time.Minute), Content: "Before dispatch"},
+		{Actor: models.ActorUser, Timestamp: now.Add(time.Minute), Content: "During dispatch"},
+	}}
+	if err := store.WriteItem(item, filepath.Join(s.Root, "INBOX", item.ID+".md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.Root, "supervisor"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Root, "supervisor", "live-"+item.ID+".txt"), []byte("In flight progress"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(s, nil, nil)
+	m.width, m.height = 120, 100
+	m = m.recalcLayout()
+	next, _ := m.update(itemsLoadedMsg{allItems: []models.Item{item}, view: channelView(models.ChannelInbox)})
+	m = next.(model)
+	view := m.conv.View()
+	before, live, during := strings.Index(view, "Before dispatch"), strings.Index(view, "In flight progress"), strings.Index(view, "During dispatch")
+	if before < 0 || live <= before || during <= live {
+		t.Fatalf("unexpected timeline order: %s", view)
+	}
+}
