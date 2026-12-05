@@ -263,3 +263,44 @@ The remaining unfiltered full-list consumers are explicit collection APIs
 TUI listing, search, scheduling, ordering, and relationship metadata do not
 require decoding every conversation. Hash verification and changed-file
 parsing remain proportional to authoritative file size.
+
+## Consistency assurance and missed notifications
+
+Every indexed query verifies source hashes; it does not rely on filesystem
+notifications, size, or modification time to invalidate cached rows. The TUI
+also requests an asynchronous summary reload every 30 seconds so a dropped
+watcher event cannot leave an idle visible list stale indefinitely. This uses
+the normal generation guards and selected-conversation revision checks.
+The interval is a scheduling target, not a hard deadline when queries or the
+UI are busy. Scheduler goal polling independently reconciles on its loop.
+
+The first-query regression matrix in index_assurance_test.go independently
+creates stale entries for each public read path, changes only source files,
+and compares the very first indexed read with a fresh source-parser oracle.
+It covers archive-to-inbox reactivation with new replies and goal state,
+same-size edits with restored mtimes, inherited group changes, mention
+removal, deletion, invalid source, discarded indexes, and unavailable caches.
+Concurrent targeted readers check that each returned title and hash belong to
+the same source version and that reads converge after the writer finishes.
+The tests caught and fixed missing backlinks in selected-item source fallback.
+A TUI test exercises missed-event recovery without a watcher or timer delay.
+
+```sh
+go test ./internal/store -run 'TestIndexAPIsReconcileWithoutWatcherOrPrimingRead|TestTargetedIndexConcurrentReconciliationKeepsHashesPaired|TestIndexConcurrentReadersAndExternalWrites' -count=10
+go test ./internal/tui -run TestPeriodicReconciliationRecoversMissedItemEvent
+```
+
+These checks passed across ten repetitions. The full suite passed too. A race
+detector run was attempted, but this container lacks a C compiler required by
+Go's race runtime; repeat with CGO_ENABLED=1 and an installed compiler on a
+suitable host. The warm summary load/apply benchmark measured a median 6.05 ms
+and 1.42 MB on the 102-item UI fixture; periodic reconciliation reuses that
+path every 30 seconds, independently of keypress/live-output frequency.
+
+This is high assurance from deterministic source parity and concurrent stress,
+not a formal proof or an atomic snapshot of all Markdown files. A write after
+its file was verified can be observed on the next query. Cooperative dispatch
+admission and mutations retain their source reads and item lock. Noncooperating
+manual writes can race those operations. Arbitrary valid-looking edits to the
+derived SQLite database are outside the source-file invalidation contract;
+discarding the cache restores it from Markdown.

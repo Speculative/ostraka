@@ -50,6 +50,16 @@ type statusSavedMsg struct {
 	err    error
 }
 type watchEventMsg struct{ liveOnly bool }
+
+// Periodic verified reads recover a missed filesystem notification.
+const indexReconcileInterval = 30 * time.Second
+
+type indexReconcileMsg struct{}
+
+func indexReconcileTick() tea.Cmd {
+	return tea.Tick(indexReconcileInterval, func(time.Time) tea.Msg { return indexReconcileMsg{} })
+}
+
 type errMsg error
 type draftCheckpointMsg struct{ sequence int }
 type draftSafetyMsg struct{}
@@ -696,6 +706,7 @@ func (m model) Init() tea.Cmd {
 		tea.EnableBracketedPaste,
 		loadItemsCmd(m.store, m.view, m.showBacklog, m.itemsLoadGeneration),
 		waitForWatch(m.watchCh),
+		indexReconcileTick(),
 	}
 	if m.editingNewItemDraft() {
 		cmds = append(cmds, draftSafetyCheckpoint())
@@ -960,6 +971,10 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// activity written for a closed subthread and invalidates any watcher
 		// snapshot that raced the status command.
 		return m.requestItemsLoad(m.view, m.showBacklog)
+
+	case indexReconcileMsg:
+		next, cmd := m.requestItemsLoad(m.view, m.showBacklog)
+		return next, tea.Batch(cmd, indexReconcileTick())
 
 	case watchEventMsg:
 		if msg.liveOnly {

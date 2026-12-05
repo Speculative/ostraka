@@ -1,12 +1,9 @@
 package store
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -100,21 +97,30 @@ func (s *Store) IndexedItemVersion(id string) (models.Item, string, error) {
 			return err
 		})
 		if err != nil {
-			path, pathErr := s.pathForID(id)
-			if pathErr != nil {
-				return models.Item{}, "", pathErr
-			}
-			data, readErr := os.ReadFile(path)
+			// Preserve cross-file groups/backlinks in the source fallback too.
+			item, hash = models.Item{}, ""
+			records, changed, readErr := s.indexedSnapshot(false)
 			if readErr != nil {
 				return models.Item{}, "", readErr
 			}
-			parsed, parseErr := parseItemData(path, data)
-			if parseErr != nil {
-				return models.Item{}, "", parseErr
+			raw := make([]models.Item, 0, len(records))
+			hashes := map[string]string{}
+			for _, record := range records {
+				raw = append(raw, record.item)
+				if _, ok := hashes[record.item.ID]; !ok {
+					hashes[record.item.ID] = record.summary.SourceHash
+				}
 			}
-			sum := sha256.Sum256(data)
-			return s.inheritGroup(parsed), hex.EncodeToString(sum[:]), nil
+			for _, candidate := range s.prepareListing(raw, ListOpts{}) {
+				if candidate.ID == id {
+					item = candidate
+					hash = hashes[id]
+					break
+				}
+			}
+			unstable = changed
 		}
+
 		if !unstable || attempt == listRetries {
 			if item.ID == "" {
 				return models.Item{}, "", fmt.Errorf("item %q not found", id)

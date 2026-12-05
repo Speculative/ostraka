@@ -304,3 +304,36 @@ func TestSummaryOrderingAndAwaitingAgentMatchFullItems(t *testing.T) {
 		}
 	}
 }
+
+func TestPeriodicReconciliationRecoversMissedItemEvent(t *testing.T) {
+	m, s, a, _ := summaryFixture(t)
+	before := m.itemsLoadGeneration
+	// No watcher is started by summaryFixture. Mutate through a separate writer.
+	writer, err := store.NewStore(s.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writer.AddTurn(a.ID, models.ActorUser, "missed-event-reply"); err != nil {
+		t.Fatal(err)
+	}
+	next, cmd := m.Update(indexReconcileMsg{})
+	m = next.(model)
+	if m.itemsLoadGeneration != before+1 {
+		t.Fatal("periodic read did not advance generation")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatal("periodic read must load asynchronously and rearm timer")
+	}
+	// Execute the load command only; no wall-clock delay or fsnotify dependency.
+	m = runReadCmd(t, m, batch[0])
+	for _, row := range m.allItems {
+		if row.ID == a.ID {
+			if row.Projection == nil || row.Projection.TurnCount != 1 {
+				t.Fatalf("stale periodic row: %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("updated item disappeared")
+}
