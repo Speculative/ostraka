@@ -290,7 +290,7 @@ func TestSummaryOrderingAndAwaitingAgentMatchFullItems(t *testing.T) {
 	for _, row := range rows {
 		for _, item := range full {
 			if row.ID == item.ID {
-				if !lastActivity(row).Equal(lastActivity(item)) || !lastAgentActivity(row).Equal(lastAgentActivity(item)) || awaitingAgent(row) != awaitingAgent(item) {
+				if !lastActivity(row).Equal(lastActivity(item)) || !lastAgentActivity(row).Equal(lastAgentActivity(item)) || row.StatusOnActivation() != item.StatusOnActivation() {
 					t.Fatal("summary changed activity ordering or agent wake eligibility")
 				}
 			}

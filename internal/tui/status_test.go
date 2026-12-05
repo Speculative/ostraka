@@ -99,47 +99,6 @@ func TestTruncateLinesEllipsisFitsWidth(t *testing.T) {
 	}
 }
 
-func TestWakesAgentIsNarrowerThanDispatchable(t *testing.T) {
-	for _, tc := range []struct {
-		status models.Status
-		want   bool
-	}{
-		{models.StatusActive, true},
-		{models.StatusPendingAgent, true},
-		// Choosing pending-user is a hand-off toward the user, not the agent,
-		// however recently the user wrote.
-		{models.StatusPendingUser, false},
-		{models.StatusBacklog, false},
-		{models.StatusArchived, false},
-	} {
-		if got := wakesAgent(tc.status); got != tc.want {
-			t.Errorf("wakesAgent(%q) = %v, want %v", tc.status, got, tc.want)
-		}
-	}
-}
-
-func TestAwaitingAgentReadsTheLastTurn(t *testing.T) {
-	user := models.Turn{Actor: models.ActorUser}
-	agent := models.Turn{Actor: models.ActorAgent}
-
-	for _, tc := range []struct {
-		name  string
-		turns []models.Turn
-		want  bool
-	}{
-		// No turns: the body is the user's opening statement, so a dispatch
-		// has something to respond to.
-		{"no turns", nil, true},
-		{"user last", []models.Turn{agent, user}, true},
-		{"agent last", []models.Turn{user, agent}, false},
-		{"only agent", []models.Turn{agent}, false},
-	} {
-		if got := awaitingAgent(models.Item{Turns: tc.turns}); got != tc.want {
-			t.Errorf("%s: awaitingAgent = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestStatusIndicatorMarksLiveAndBacklogStates(t *testing.T) {
 	for _, tc := range []struct {
 		status models.Status

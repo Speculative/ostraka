@@ -774,3 +774,23 @@ func TestConversationUsesAcknowledgmentOrderAndExposesTiming(t *testing.T) {
 		t.Fatalf("timing: %#v", entries[0])
 	}
 }
+
+func TestItemStatusActiveSavesPendingDispatch(t *testing.T) {
+	project := t.TempDir()
+	s, err := store.NewStore(filepath.Join(project, ".ostraka"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+	item, err := s.CreateItem(models.ChannelInbox, "parked", "body", models.TypeThread, models.StatusBacklog, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := itemStatusCmd.RunE(itemStatusCmd, []string{item.ID, "active"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetItem(item.ID)
+	if err != nil || got.Status != models.StatusPendingAgent {
+		t.Fatalf("CLI activation status = %s, err = %v", got.Status, err)
+	}
+}

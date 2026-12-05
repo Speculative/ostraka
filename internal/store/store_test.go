@@ -615,9 +615,7 @@ func TestAddTurnHandsBackOnAgentTurn(t *testing.T) {
 	}
 }
 
-func TestAddTurnLeavesUserTurnsAlone(t *testing.T) {
-	// User-turn status logic belongs to the caller: the TUI decides whether a
-	// turn dispatches, and a backlog item must stay quiet.
+func TestAddTurnLeavesBacklogParked(t *testing.T) {
 	s := newTestStore(t)
 	item, _ := s.CreateItem(models.ChannelInbox, "q", "q", models.TypeThread, models.StatusBacklog, "")
 
@@ -862,5 +860,54 @@ func TestItemStaysVisibleWhileItMovesToTheArchive(t *testing.T) {
 	// layout rather than to this function.
 	if missing := countAbsences(t, time.Millisecond, 40, models.StatusArchived, models.StatusActive); missing != 0 {
 		t.Errorf("item was absent from %d reloads, want 0", missing)
+	}
+}
+
+func TestActivationUsesCurrentLifecycleAndConversation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   models.Status
+		answered bool
+		want     models.Status
+	}{
+		{"new active", models.StatusActive, false, models.StatusPendingAgent},
+		{"answered", models.StatusPendingUser, true, models.StatusActive},
+		{"already queued", models.StatusPendingAgent, false, models.StatusPendingAgent},
+		{"running", models.StatusAgentAcknowledged, false, models.StatusAgentAcknowledged},
+		{"parked", models.StatusBacklog, false, models.StatusPendingAgent},
+		{"proposed", models.StatusProposed, false, models.StatusPendingAgent},
+		{"archived", models.StatusArchived, false, models.StatusPendingAgent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			item, err := s.CreateItem(models.ChannelInbox, "activation", "body", models.TypeThread, tc.status, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.answered {
+				if _, err := s.AddTurn(item.ID, models.ActorAgent, "answered"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := s.ChangeStatusBy(item.ID, models.StatusActive, models.ActorUser)
+			if err != nil || got.Status != tc.want || got.DispatchHeld {
+				t.Fatalf("activation status=%s held=%v err=%v, want %s", got.Status, got.DispatchHeld, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestGoRespectsItemParkedSinceSelection(t *testing.T) {
+	s := newTestStore(t)
+	item, err := s.CreateItem(models.ChannelInbox, "park me", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetStatus(item.ID, models.StatusBacklog); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RequestDispatch(item.ID, false)
+	if err != nil || got.Status != models.StatusBacklog {
+		t.Fatalf("Go unparked an item: %s, %v", got.Status, err)
 	}
 }

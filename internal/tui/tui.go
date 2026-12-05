@@ -277,10 +277,16 @@ func loadItemsCmd(s *store.Store, v listView, showBacklog bool, generation uint6
 	}
 }
 
-func setStatusCmd(s *store.Store, before models.Item, status models.Status, queue bool) tea.Cmd {
+func setStatusCmd(s *store.Store, before models.Item, status models.Status) tea.Cmd {
 	return func() tea.Msg {
-		item, err := s.SetStatus(before.ID, status)
-		return statusSavedMsg{before: before, item: item, queue: queue, err: err}
+		var item models.Item
+		var err error
+		if status == models.StatusPendingAgent {
+			item, err = s.RequestDispatch(before.ID, false)
+		} else {
+			item, err = s.ChangeStatusBy(before.ID, status, models.ActorUser)
+		}
+		return statusSavedMsg{before: before, item: item, queue: item.Status == models.StatusPendingAgent, err: err}
 	}
 }
 
@@ -619,12 +625,7 @@ var sessionProviders = []supervisor.Provider{
 // is parked precisely so the agent does not see it yet. Terminal statuses do
 // not either — there is no one left to answer.
 func dispatchable(s models.Status) bool {
-	switch s {
-	case models.StatusActive, models.StatusPendingUser, models.StatusPendingAgent,
-		models.StatusAgentAcknowledged:
-		return true
-	}
-	return false
+	return models.AcceptsDispatchRequest(s)
 }
 
 // isSpaceKey accepts Bubble Tea's dedicated KeySpace event as well as the
@@ -963,7 +964,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.err = nil
 			m.replaceItemSnapshot(msg.item)
-			if msg.queue {
+			if msg.queue && m.sup != nil {
 				m.sup.Enqueue(msg.item.ID)
 			}
 		}
@@ -1497,7 +1498,7 @@ func (m model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.itemsLoadGeneration++
 		m.err = nil
 		m.replaceItemSnapshot(optimistic)
-		return m, setStatusCmd(m.store, item, models.StatusPendingAgent, true)
+		return m, setStatusCmd(m.store, item, models.StatusPendingAgent)
 	case "g":
 		return m.beginGroupEdit()
 	case "v":
@@ -2703,21 +2704,16 @@ func (m model) handleStatusKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.selected < len(m.items) {
 			item := m.items[m.selected]
 			status := userStatuses[m.statusIdx]
-			queue := false
-			// Moving an item the agent already owes a reply on into a working
-			// status is itself the "go" signal — otherwise you have to set
-			// active and then post a turn you have nothing to say in.
-			if wakesAgent(status) && awaitingAgent(item) {
-				status = models.StatusPendingAgent
-				queue = true
-			}
 			optimistic := item
 			optimistic.Status = status
+			if status == models.StatusActive {
+				optimistic.Status = item.StatusOnActivation()
+			}
 			m.itemsLoadGeneration++ // invalidate a snapshot that predates this action
 			m.err = nil
 			m.replaceItemSnapshot(optimistic)
 			m.mode = modeNav
-			return m, setStatusCmd(m.store, item, status, queue)
+			return m, setStatusCmd(m.store, item, status)
 		}
 		m.mode = modeNav
 		return m, nil
@@ -2869,9 +2865,9 @@ func (m model) handleProposalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeNav
 		return m.requestItemsLoad(m.view, true)
 	case "s":
-		if _, err := m.store.SetStatus(item.ID, models.StatusPendingAgent); err != nil {
+		if updated, err := m.store.RequestDispatch(item.ID, true); err != nil {
 			m.err = err
-		} else if m.sup != nil {
+		} else if updated.Status == models.StatusPendingAgent && m.sup != nil {
 			m.sup.Enqueue(item.ID)
 		}
 		m.mode = modeNav
@@ -2913,27 +2909,6 @@ func statusIndicator(s models.Status) (string, lipgloss.Color, bool) {
 		return "○", dimFg, true // parked
 	}
 	return "", "", false
-}
-
-// wakesAgent reports whether moving an item *into* this status is a request
-// for the agent to pick it up. Narrower than dispatchable: choosing
-// pending-user is a deliberate hand-off in the other direction, so it parks
-// the item however recently the user wrote.
-func wakesAgent(s models.Status) bool {
-	return s == models.StatusActive || s == models.StatusPendingAgent
-}
-
-// awaitingAgent reports whether the last word on an item is the user's, and so
-// whether there is anything for a dispatch to respond to. An item with no
-// turns counts: its body is the user's opening statement.
-func awaitingAgent(item models.Item) bool {
-	if item.Projection != nil {
-		return item.Projection.TurnCount == 0 || item.Projection.LastActor == models.ActorUser
-	}
-	if len(item.Turns) == 0 {
-		return true
-	}
-	return item.Turns[len(item.Turns)-1].Actor == models.ActorUser
 }
 
 // reload refreshes items in place. The async loadItemsCmd is still the normal
@@ -3163,7 +3138,8 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if content != "" && m.selected < len(m.items) {
 			m.closeMentionPicker()
 			item := m.items[m.selected]
-			if _, err := m.store.AddTurn(item.ID, models.ActorUser, content); err != nil {
+			updated, err := m.store.AddTurn(item.ID, models.ActorUser, content)
+			if err != nil {
 				m.err = err
 				// Keep the composer and its contents in place. The rejected turn
 				// may be retryable after the user changes the item's lifecycle or
@@ -3176,12 +3152,7 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.err = err
 			}
 			m.pendingDraftItemID = ""
-			// Whether a turn wakes the agent is a property of the item's
-			// status, not of the keystroke: advancing to pending-agent and
-			// enqueueing are the same decision, so they move together. A
-			// backlog item stays silent — see dispatchable.
-			if dispatchable(item.Status) {
-				m.store.SetStatus(item.ID, models.StatusPendingAgent) //nolint:errcheck
+			if updated.Status == models.StatusPendingAgent && m.sup != nil {
 				m.sup.Enqueue(item.ID)
 			}
 		}

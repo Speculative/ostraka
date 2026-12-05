@@ -97,7 +97,7 @@ func TestSubmitReviewBatchCreatesOneFormattedUserTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status != models.StatusActive || len(updated.Turns) != 1 || updated.Turns[0].Actor != models.ActorUser {
+	if updated.Status != models.StatusPendingAgent || len(updated.Turns) != 1 || updated.Turns[0].Actor != models.ActorUser {
 		t.Fatalf("submitted item state: status=%s turns=%#v", updated.Status, updated.Turns)
 	}
 	for _, mention := range updated.Mentions {
@@ -250,7 +250,7 @@ func TestAgentReviewRepliesAreRecordedOnceInFinalItemTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.Status != models.StatusActive || len(before.Turns) != 1 {
+	if before.Status != models.StatusPendingAgent || len(before.Turns) != 1 {
 		t.Fatalf("review reply changed item status or turns: %s, %d", before.Status, len(before.Turns))
 	}
 

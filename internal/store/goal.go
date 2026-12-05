@@ -74,33 +74,46 @@ func GoalDispatchReady(item models.Item) bool {
 // AcknowledgeDispatch rechecks both the normal status admission and the goal
 // boundary under the same lock used by mode changes and goal cancellation.
 func (s *Store) AcknowledgeDispatch(itemID string, expectedGoal time.Time) (bool, error) {
+	item, err := s.AdmitDispatch(itemID, "", expectedGoal)
+	return item.ID != "", err
+}
+
+// AdmitDispatch returns the exact conversation snapshot admitted into the
+// scheduler's selected mode. A newer mode or goal is reconsidered by polling.
+func (s *Store) AdmitDispatch(itemID string, expectedMode models.AgentMode, expectedGoal time.Time) (models.Item, error) {
 	unlock, err := s.lockItems()
 	if err != nil {
-		return false, err
+		return models.Item{}, err
 	}
 	defer unlock()
 	item, err := s.GetItem(itemID)
 	if err != nil {
-		return false, err
+		return models.Item{}, err
+	}
+	if expectedMode != "" && item.Mode != expectedMode {
+		return models.Item{}, nil
 	}
 	if expectedGoal.IsZero() {
 		if item.Status != models.StatusPendingAgent || item.DispatchHeld || (item.Mode == models.AgentModeGoal && item.Goal == nil) {
-			return false, nil
+			return models.Item{}, nil
 		}
 	} else if !GoalDispatchReady(item) || !item.Goal.StartedAt.Equal(expectedGoal) {
-		return false, nil
+		return models.Item{}, nil
 	}
 	goal, found, err := s.GoalItem()
 	if err != nil {
-		return false, err
+		return models.Item{}, err
 	}
 	if found && goal.Goal != nil && (goal.Goal.Paused || !GoalAllows(goal, item)) {
-		return false, nil
+		return models.Item{}, nil
 	}
 	item.DispatchAcknowledgedAt = time.Now().UTC()
 	item.Status = models.StatusAgentAcknowledged
 	item.DispatchHeld = false
-	return true, WriteItem(item, s.itemPath(item))
+	if err := WriteItem(item, s.itemPath(item)); err != nil {
+		return models.Item{}, err
+	}
+	return item, nil
 }
 
 // SetGoalPaused preserves the initiating prompt and generation while stopping
@@ -134,18 +147,17 @@ func (s *Store) FinishDispatch(itemID string, status models.Status, held bool) e
 	if err != nil {
 		return err
 	}
-	if item.Status != models.StatusAgentAcknowledged {
+	if item.Status == models.StatusAgentAcknowledged {
+		item.Status = status
+		item.DispatchHeld = held
+	} else if item.DispatchAcknowledgedAt.IsZero() {
 		return nil
 	}
-	item.Status = status
-	item.DispatchHeld = held
 	item.DispatchAcknowledgedAt = time.Time{}
 	return WriteItem(item, s.itemPath(item))
 }
 
 // ClearDispatchAcknowledgment discards timing for a dispatch that has ended.
-// A posted reply has already consumed it; failed runs must not lend their
-// acknowledgment time to a later manually posted reply.
 func (s *Store) ClearDispatchAcknowledgment(itemID string) error {
 	unlock, err := s.lockItems()
 	if err != nil {

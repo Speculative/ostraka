@@ -536,15 +536,8 @@ func (m model) submitReviewBatch() (tea.Model, tea.Cmd) {
 		m.err = err
 		return m, nil
 	}
-	if dispatchable(item.Status) {
-		item, err = m.store.SetStatus(item.ID, models.StatusPendingAgent)
-		if err != nil {
-			m.err = fmt.Errorf("review batch was recorded on @%s but could not be queued: %w", item.ID, err)
-			return m, nil
-		}
-		if m.sup != nil {
-			m.sup.Enqueue(item.ID)
-		}
+	if item.Status == models.StatusPendingAgent && m.sup != nil {
+		m.sup.Enqueue(item.ID)
 	}
 	m.replaceItemSnapshot(item)
 	m.refreshReviewList()
@@ -590,7 +583,7 @@ func (m model) requestCommitWithoutReview(itemID string) (tea.Model, tea.Cmd) {
 		m.err = fmt.Errorf("reopen the destination item before requesting a commit")
 		return m, nil
 	}
-	item, err = m.store.AddTurn(itemID, models.ActorUser, "LGTM, please commit")
+	item, err = m.store.AddCommitRequestTurn(itemID, "LGTM, please commit")
 	if err != nil {
 		m.err = err
 		return m, nil
@@ -600,19 +593,6 @@ func (m model) requestCommitWithoutReview(itemID string) (tea.Model, tea.Cmd) {
 }
 
 func (m model) dispatchCommitRequest(item models.Item) (tea.Model, tea.Cmd) {
-	var err error
-	if item.Mode == models.AgentModeChat {
-		item, err = m.store.SetMode(item.ID, models.AgentModeCode)
-		if err != nil {
-			m.err = err
-			return m, nil
-		}
-	}
-	item, err = m.store.SetStatus(item.ID, models.StatusPendingAgent)
-	if err != nil {
-		m.err = err
-		return m, nil
-	}
 	if m.sup != nil {
 		m.sup.Enqueue(item.ID)
 	}

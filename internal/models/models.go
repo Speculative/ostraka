@@ -66,6 +66,15 @@ var TerminalStatuses = map[Status]bool{
 	StatusArchived: true,
 }
 
+// AcceptsDispatchRequest identifies live work that a user turn can queue.
+func AcceptsDispatchRequest(status Status) bool {
+	switch status {
+	case StatusActive, StatusPendingUser, StatusPendingAgent, StatusAgentAcknowledged:
+		return true
+	}
+	return false
+}
+
 // UserSettableStatuses returns the statuses a user may choose directly. Other
 // statuses describe supervisor-owned transitions or dedicated workflows and
 // must only be reached through those paths.
@@ -231,6 +240,25 @@ type ItemProjection struct {
 	LastActor         Actor
 	LastActivity      time.Time
 	LastAgentActivity time.Time
+}
+
+// StatusOnActivation preserves running work and queues an unanswered item.
+func (item Item) StatusOnActivation() Status {
+	switch item.Status {
+	case StatusAgentAcknowledged, StatusPendingAgent:
+		return item.Status
+	}
+	if item.DispatchHeld {
+		return StatusPendingAgent
+	}
+	if item.Projection != nil {
+		if item.Projection.TurnCount == 0 || item.Projection.LastActor == ActorUser {
+			return StatusPendingAgent
+		}
+	} else if len(item.Turns) == 0 || item.Turns[len(item.Turns)-1].Actor == ActorUser {
+		return StatusPendingAgent
+	}
+	return StatusActive
 }
 
 type Item struct {

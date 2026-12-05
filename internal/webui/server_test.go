@@ -447,3 +447,19 @@ func TestGoResumesWithoutAddingTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestWebActivationSavesPendingDispatchWithoutSupervisor(t *testing.T) {
+	s := testServer(t)
+	item, err := s.Store.CreateItem(models.ChannelInbox, "parked", "body", models.TypeThread, models.StatusBacklog, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(t, s, `{"op":"status","id":"`+item.ID+`","status":"active"}`, "")
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	got, err := s.Store.GetItem(item.ID)
+	if err != nil || got.Status != models.StatusPendingAgent {
+		t.Fatalf("web activation status = %s, err = %v", got.Status, err)
+	}
+}

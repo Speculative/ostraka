@@ -727,7 +727,6 @@ func TestUserTurnDuringDispatchQueuesSerializedFollowup(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.store, h.itemID = st, item.ID
-	s.seedTurnCounts()
 	s.Start()
 	s.Enqueue(item.ID)
 	defer s.Shutdown()

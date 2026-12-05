@@ -491,15 +491,22 @@ func TestDispatchTimingSurvivesConcurrentUserTurn(t *testing.T) {
 	if !reply.AcknowledgedAt.Equal(acked.DispatchAcknowledgedAt) || !reply.Timestamp.After(user.Timestamp) || !reply.ConversationTime().Before(user.ConversationTime()) {
 		t.Fatalf("reply %+v user %+v", reply, user)
 	}
-	if !item.DispatchAcknowledgedAt.IsZero() {
-		t.Fatal("timing not consumed")
+	if item.Status != models.StatusPendingAgent {
+		t.Fatal("reply consumed the newer dispatch request")
 	}
-	item, err = s.AddTurn(item.ID, models.ActorAgent, "manual")
+	item, err = s.AddTurn(item.ID, models.ActorAgent, "a second reply during unwind")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !item.Turns[len(item.Turns)-1].AcknowledgedAt.IsZero() {
 		t.Fatal("reused acknowledgment")
+	}
+	if err := s.FinishDispatch(item.ID, models.StatusPendingUser, false); err != nil {
+		t.Fatal(err)
+	}
+	item, err = s.GetItem(item.ID)
+	if err != nil || item.Status != models.StatusPendingAgent || !item.DispatchAcknowledgedAt.IsZero() {
+		t.Fatalf("completion absorbed a newer request: %+v, %v", item, err)
 	}
 }
 

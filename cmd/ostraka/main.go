@@ -825,7 +825,7 @@ var itemStatusCmd = &cobra.Command{
 			return err
 		}
 		s := mustStore()
-		if _, err := s.SetStatusBy(args[0], status, itemCommandActor()); err != nil {
+		if _, err := s.ChangeStatusBy(args[0], status, itemCommandActor()); err != nil {
 			die(err)
 		}
 		return nil

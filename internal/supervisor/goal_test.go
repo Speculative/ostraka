@@ -138,7 +138,6 @@ func TestUserTurnsDuringGoalSteerNextDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			owner = armGoal(t, st, owner)
-			s.seedTurnCounts()
 			s.Start()
 			defer s.Shutdown()
 			first := nextGoalCall(t, h)
@@ -362,7 +361,6 @@ func TestGoalRestartsFromDurablePendingUserState(t *testing.T) {
 	if _, err := st.AddTurn(owner.ID, models.ActorAgent, "checkpoint before shutdown"); err != nil {
 		t.Fatal(err)
 	}
-	s.seedTurnCounts() // Neither a new user turn nor an explicit Enqueue exists.
 	s.Start()
 	defer s.Shutdown()
 	call := nextGoalCall(t, h)
@@ -599,7 +597,6 @@ func TestGoalChildTurnsDoNotQueueIndependentParentWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.seedTurnCounts()
 	for _, actor := range []models.Actor{models.ActorAgent, models.ActorUser} {
 		if _, err := st.AddTurn(child.ID, actor, "new child turn"); err != nil {
 			t.Fatal(err)

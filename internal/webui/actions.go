@@ -54,22 +54,12 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	v, e := s.apply(a)
 	respond(w, v, e)
 }
-func (s *Server) enqueue(id string) error {
-	item, e := s.Store.GetItem(id)
-	if e != nil {
-		return e
+func (s *Server) wakeQueued(item models.Item) {
+	if s.Supervisor != nil && item.Status == models.StatusPendingAgent {
+		s.Supervisor.Enqueue(item.ID)
 	}
-	if item.Status == models.StatusBacklog || item.Status == models.StatusArchived || item.Status == models.StatusProposed {
-		return nil
-	}
-	if _, e = s.Store.SetStatus(id, models.StatusPendingAgent); e != nil {
-		return e
-	}
-	if s.Supervisor != nil {
-		s.Supervisor.Enqueue(id)
-	}
-	return nil
 }
+
 func (s *Server) apply(a action) (any, error) {
 	st := s.Store
 	switch a.Op {
@@ -89,39 +79,26 @@ func (s *Server) apply(a action) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		if e = s.enqueue(a.ID); e != nil {
-			return nil, e
-		}
+		s.wakeQueued(item)
 		_ = st.ClearDraft(a.ID)
 		return item, nil
-	case "go":
-		item, e := st.GetItem(a.ID)
-		if e != nil {
-			return nil, e
+	case "go", "start":
+		item, err := st.RequestDispatch(a.ID, a.Op == "start")
+		if err == nil {
+			s.wakeQueued(item)
 		}
-		// Go resumes idle live work; parked items have a separate start action.
-		if item.Status != models.StatusActive && item.Status != models.StatusPendingUser {
-			return item, nil
-		}
-		if e := s.enqueue(a.ID); e != nil {
-			return nil, e
-		}
-		return st.GetItem(a.ID)
-	case "start":
-		if _, e := st.SetStatus(a.ID, models.StatusPendingAgent); e != nil {
-			return nil, e
-		}
-		if s.Supervisor != nil {
-			s.Supervisor.Enqueue(a.ID)
-		}
-		return st.GetItem(a.ID)
+		return item, err
 	case "rename":
 		return st.RenameItem(a.ID, a.Title)
 	case "status":
 		if !models.UserSettableStatus(a.Status) {
 			return nil, fmt.Errorf("unsupported user status")
 		}
-		return st.SetStatus(a.ID, a.Status)
+		item, err := st.ChangeStatusBy(a.ID, a.Status, models.ActorUser)
+		if err == nil {
+			s.wakeQueued(item)
+		}
+		return item, err
 	case "mode":
 		if !models.ValidAgentMode(a.Mode) {
 			return nil, fmt.Errorf("unsupported mode")
@@ -179,13 +156,15 @@ func (s *Server) apply(a action) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		return item, s.enqueue(item.ID)
+		s.wakeQueued(item)
+		return item, nil
 	case "review-commit":
 		item, e := st.RequestReviewCommit(a.ReviewID)
 		if e != nil {
 			return nil, e
 		}
-		return item, s.enqueue(item.ID)
+		s.wakeQueued(item)
+		return item, nil
 	case "session":
 		if _, e := st.GetItem(a.ID); e != nil {
 			return nil, e

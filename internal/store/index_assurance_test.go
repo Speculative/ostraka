@@ -271,7 +271,7 @@ func TestTargetedIndexConcurrentReconciliationKeepsHashesPaired(t *testing.T) {
 					t.Errorf("selected hash/content mismatch %s %s: %v", got.Title, hash, err)
 					return
 				}
-				status := models.StatusActive
+				status := item.Status
 				rows, err := reader.ListItemSummaries(ListOpts{Status: &status})
 				if err != nil || len(rows) != 1 {
 					t.Errorf("summary snapshot %v: %v", rows, err)

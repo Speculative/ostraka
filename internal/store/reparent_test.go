@@ -44,7 +44,7 @@ func TestReparentSubthreadPreservesItemAndActivityHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if moved.Parent != newRoot.ID || moved.Channel != models.ChannelInbox || moved.Status != models.StatusPendingUser {
+	if moved.Parent != newRoot.ID || moved.Channel != models.ChannelInbox || moved.Status != before.Status {
 		t.Fatalf("moved item metadata = %+v", moved)
 	}
 	if moved.Body != before.Body || len(moved.Turns) != 1 || moved.Turns[0].Content != "keep this turn" {

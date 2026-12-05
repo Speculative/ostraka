@@ -691,10 +691,24 @@ func (s *Store) AddTurn(id string, actor models.Actor, content string) (models.I
 	return s.addTurnLocked(id, actor, content)
 }
 
+// AddCommitRequestTurn queues an explicit approval in a mode that can write.
+func (s *Store) AddCommitRequestTurn(id, content string) (models.Item, error) {
+	unlock, err := s.lockItems()
+	if err != nil {
+		return models.Item{}, err
+	}
+	defer unlock()
+	return s.appendTurnLocked(id, models.ActorUser, content, true)
+}
+
 // addTurnLocked appends a turn while the caller owns the item mutation lock.
 // Review operations use the same transition after taking the review lock first
 // so their durable receipt and the corresponding item turn can be reconciled.
 func (s *Store) addTurnLocked(id string, actor models.Actor, content string) (models.Item, error) {
+	return s.appendTurnLocked(id, actor, content, false)
+}
+
+func (s *Store) appendTurnLocked(id string, actor models.Actor, content string, commitRequest bool) (models.Item, error) {
 	path, err := s.pathForID(id)
 	if err != nil {
 		return models.Item{}, err
@@ -706,11 +720,23 @@ func (s *Store) addTurnLocked(id string, actor models.Actor, content string) (mo
 	if err := s.validateChildStatusTransition(item, item.Status); err != nil {
 		return models.Item{}, err
 	}
+	if commitRequest && models.TerminalStatuses[item.Status] {
+		return models.Item{}, fmt.Errorf("reopen the destination item before requesting a commit")
+	}
 	before := item
 	acknowledged := time.Time{}
 	if actor == models.ActorAgent {
 		acknowledged = item.DispatchAcknowledgedAt
-		item.DispatchAcknowledgedAt = time.Time{}
+		// Only the first reply inherits the dispatch's place in the timeline.
+		// Keep the running marker until unwind to protect a queued follow-up.
+		for i := len(item.Turns) - 1; !acknowledged.IsZero() && i >= 0; i-- {
+			if item.Turns[i].Actor == models.ActorAgent {
+				if !item.Turns[i].Timestamp.Before(acknowledged) {
+					acknowledged = time.Time{}
+				}
+				break
+			}
+		}
 	}
 	item.Turns = append(item.Turns, models.Turn{
 		AcknowledgedAt: acknowledged,
@@ -729,12 +755,21 @@ func (s *Store) addTurnLocked(id string, actor models.Actor, content string) (mo
 		item.Goal = &models.Goal{Prompt: content, StartedAt: item.Turns[len(item.Turns)-1].Timestamp}
 		item.Status = models.StatusPendingAgent
 	}
-	if actor == models.ActorAgent {
+	if actor == models.ActorUser && (models.AcceptsDispatchRequest(item.Status) || commitRequest) {
+		item.Status = models.StatusPendingAgent
+		item.DispatchHeld = false
+		if commitRequest && item.Mode == models.AgentModeChat {
+			item.Mode = models.AgentModeCode
+		}
+	}
+	// Pending-agent with a running marker is a newer request than the reply.
+	if actor == models.ActorAgent && (item.Status != models.StatusPendingAgent || item.DispatchAcknowledgedAt.IsZero()) {
 		if next, ok := StatusAfterAgentTurn(item.Status); ok {
 			if err := s.validateChildStatusTransition(item, next); err != nil {
 				return models.Item{}, err
 			}
 			item.Status = next
+			item.DispatchHeld = false
 		}
 	}
 	// A status change can move the file between channel and archive
@@ -784,11 +819,43 @@ func (s *Store) SetStatus(id string, status models.Status) (models.Item, error) 
 }
 
 func (s *Store) SetStatusBy(id string, status models.Status, actor models.Actor) (models.Item, error) {
+	return s.setStatusBy(id, status, actor, false)
+}
+
+// ChangeStatusBy applies the user-facing activation semantics atomically.
+func (s *Store) ChangeStatusBy(id string, status models.Status, actor models.Actor) (models.Item, error) {
+	return s.setStatusBy(id, status, actor, true)
+}
+
+func (s *Store) setStatusBy(id string, status models.Status, actor models.Actor, activate bool) (models.Item, error) {
 	unlock, err := s.lockItems()
 	if err != nil {
 		return models.Item{}, err
 	}
 	defer unlock()
+	return s.setStatusLocked(id, status, actor, activate)
+}
+
+// RequestDispatch queues explicit Go or Start from the latest lifecycle state.
+func (s *Store) RequestDispatch(id string, allowParked bool) (models.Item, error) {
+	unlock, err := s.lockItems()
+	if err != nil {
+		return models.Item{}, err
+	}
+	defer unlock()
+	item, err := s.GetItem(id)
+	if err != nil {
+		return models.Item{}, err
+	}
+	if item.Status == models.StatusAgentAcknowledged ||
+		(!models.AcceptsDispatchRequest(item.Status) &&
+			!(allowParked && (item.Status == models.StatusBacklog || item.Status == models.StatusProposed))) {
+		return item, nil
+	}
+	return s.setStatusLocked(id, models.StatusPendingAgent, models.ActorUser, false)
+}
+
+func (s *Store) setStatusLocked(id string, status models.Status, actor models.Actor, activate bool) (models.Item, error) {
 	status = models.NormalizeStatus(status)
 	oldPath, err := s.pathForID(id)
 	if err != nil {
@@ -797,6 +864,9 @@ func (s *Store) SetStatusBy(id string, status models.Status, actor models.Actor)
 	item, err := ParseItem(oldPath)
 	if err != nil {
 		return models.Item{}, err
+	}
+	if activate && status == models.StatusActive {
+		status = item.StatusOnActivation()
 	}
 	if err := s.validateChildStatusTransition(item, status); err != nil {
 		return models.Item{}, err

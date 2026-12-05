@@ -366,17 +366,6 @@ var reviewFinishCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if item.Mode == models.AgentModeChat {
-			item, err = s.SetMode(item.ID, models.AgentModeCode)
-			if err != nil {
-				return err
-			}
-		}
-		if !models.TerminalStatuses[item.Status] {
-			if _, err := s.SetStatus(item.ID, models.StatusPendingAgent); err != nil {
-				return err
-			}
-		}
 		fmt.Fprintf(cmd.OutOrStdout(), "commit requested on @%s; review remains open\n", item.ID)
 		return nil
 	},

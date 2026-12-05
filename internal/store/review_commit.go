@@ -55,7 +55,7 @@ func (s *Store) RequestReviewCommit(reviewID string) (models.Item, error) {
 		return models.Item{}, err
 	}
 	content := fmt.Sprintf("LGTM, please commit the reviewed changes for review `%s`. Keep the review open if the commit fails or you need my intervention.\n\n<!-- ostraka-review-finish:%s -->", review.ID, review.ID)
-	return s.addTurnLocked(review.ItemID, models.ActorUser, content)
+	return s.appendTurnLocked(review.ItemID, models.ActorUser, content, true)
 }
 
 // CompleteReviewCommit verifies the supplied commit and defers cleanup to the final

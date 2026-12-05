@@ -226,8 +226,6 @@ type Supervisor struct {
 
 	pauseMu        sync.Mutex
 	dispatchPaused bool
-	turnMu         sync.Mutex
-	turnCounts     map[string]int
 }
 
 // busyGuard tracks dispatched items so the UI can ask before quitting out
@@ -545,7 +543,6 @@ func New(root string) *Supervisor {
 		s.logger.Printf("no store, status will not be marked during dispatch: %v", err)
 	}
 	s.recoverStaleDispatches()
-	s.seedTurnCounts()
 	return s
 }
 
@@ -587,13 +584,15 @@ func (s *Supervisor) recoverStaleDispatches() {
 	if s.store == nil {
 		return
 	}
-	acknowledged := models.StatusAgentAcknowledged
-	items, err := s.store.ListItemSummaries(store.ListOpts{Status: &acknowledged})
+	items, err := s.store.ListItemSummaries(store.ListOpts{})
 	if err != nil {
 		s.logger.Printf("cannot scan for interrupted dispatches: %v", err)
 		return
 	}
 	for _, item := range items {
+		if item.Status != models.StatusAgentAcknowledged && item.DispatchAcknowledgedAt.IsZero() {
+			continue
+		}
 		// Back to pending-agent rather than pending-user: the turn that
 		// triggered the dispatch was never answered, so the item is still
 		// owed a reply and should be redispatchable.
@@ -601,7 +600,9 @@ func (s *Supervisor) recoverStaleDispatches() {
 			s.logger.Printf("item %s: cannot clear interrupted dispatch marker: %v", item.ID, err)
 			continue
 		}
-		s.logger.Printf("item %s: returned to pending-agent after an unfinished dispatch", item.ID)
+		if item.Status == models.StatusAgentAcknowledged {
+			s.logger.Printf("item %s: returned to pending-agent after an unfinished dispatch", item.ID)
+		}
 	}
 }
 
@@ -671,8 +672,7 @@ func (s *Supervisor) enqueueActivity(itemID string) {
 	}
 }
 
-// EnqueuePendingActivityRoots wakes roots affected by child closure events and
-// dispatches newly appended user turns. It is safe to call after every
+// EnqueuePendingActivityRoots wakes roots affected by child closure events. It is safe to call after every
 // filesystem notification; queue de-duplication keeps a burst of writes from
 // launching duplicate runs.
 func (s *Supervisor) EnqueuePendingActivityRoots() {
@@ -724,70 +724,6 @@ func (s *Supervisor) EnqueuePendingActivityRoots() {
 			}
 		}
 		s.enqueueActivity(root.ID)
-	}
-	s.enqueueNewUserTurns(items)
-}
-
-// seedTurnCounts establishes the baseline used to distinguish a newly
-// appended user turn from a supervisor-generated status or agent-turn write.
-// Existing pending work is still handled by the normal explicit enqueue
-// paths; this scan is for turns written while the TUI is already running.
-func (s *Supervisor) seedTurnCounts() {
-	if s.store == nil {
-		return
-	}
-	items, err := s.store.ListItemSummaries(store.ListOpts{})
-	if err != nil {
-		s.logger.Printf("cannot seed turn counts: %v", err)
-		return
-	}
-	s.turnMu.Lock()
-	if s.turnCounts == nil {
-		s.turnCounts = make(map[string]int)
-	}
-	for _, item := range items {
-		s.turnCounts[item.ID] = item.TurnCount
-	}
-	s.turnMu.Unlock()
-}
-
-// enqueueNewUserTurns detects turns written by another client, including a
-// CLI invocation while a provider dispatch is in flight. The TUI's local
-// composer enqueues directly, but external writes only arrive here through
-// fsnotify. A turn count baseline avoids treating the supervisor's own agent
-// reply and status transitions as new work.
-func (s *Supervisor) enqueueNewUserTurns(items []store.ItemSummary) {
-	for _, item := range items {
-		current := item.TurnCount
-		s.turnMu.Lock()
-		if s.turnCounts == nil {
-			s.turnCounts = make(map[string]int)
-		}
-		previous, seen := s.turnCounts[item.ID]
-		s.turnCounts[item.ID] = current
-		s.turnMu.Unlock()
-		if !seen || current <= previous || previous < 0 || previous > current {
-			continue
-		}
-		userTurn := item.LastUserTurn > previous
-		if !userTurn || item.Status == models.StatusBacklog || item.Status == models.StatusProposed || models.TerminalStatuses[item.Status] {
-			continue
-		}
-		s.queueMu.Lock()
-		busy := s.activityBusy[item.ID]
-		s.queueMu.Unlock()
-		if busy {
-			// The active dispatch checks for a user turn appended after its
-			// start and queues a follow-up when it unwinds.
-			continue
-		}
-		if item.Status != models.StatusPendingAgent || item.DispatchHeld {
-			if _, err := s.store.SetStatusBy(item.ID, models.StatusPendingAgent, models.ActorAgent); err != nil {
-				s.logger.Printf("cannot queue item %s after user turn: %v", item.ID, err)
-				continue
-			}
-		}
-		s.enqueuePending(item.ID)
 	}
 }
 
@@ -1006,26 +942,6 @@ func (s *Supervisor) modeForItem(itemID string) models.AgentMode {
 	return models.AgentModeCode
 }
 
-// markAcknowledged flags an item as being worked on, but only from
-// pending-agent: any other status means the user has moved the item since it
-// was queued, and a stale dispatch should not drag it back or launch a second
-// harness turn. The bool is the dispatch admission result; callers must not
-// run the harness when the queued request has gone stale.
-func (s *Supervisor) markAcknowledged(itemID string) bool {
-	return s.markAcknowledgedGoal(itemID, time.Time{})
-}
-
-func (s *Supervisor) markAcknowledgedGoal(itemID string, startedAt time.Time) bool {
-	if s.store == nil {
-		return true
-	}
-	admitted, err := s.store.AcknowledgeDispatch(itemID, startedAt)
-	if err != nil {
-		s.logger.Printf("item %s: cannot mark acknowledged: %v", itemID, err)
-	}
-	return admitted
-}
-
 func (s *Supervisor) finishDispatch(itemID string, status models.Status, held bool) {
 	if s.store != nil {
 		if err := s.store.FinishDispatch(itemID, status, held); err != nil {
@@ -1046,7 +962,6 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	s.activityBusy[msg.itemID] = true
 	s.queueMu.Unlock()
 	defer func() {
-		s.queueUserFollowup(msg.itemID, beforeTurns)
 		s.queueMu.Lock()
 		delete(s.activityBusy, msg.itemID)
 		s.queueMu.Unlock()
@@ -1054,15 +969,6 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	}()
 	if s.store == nil {
 		s.logger.Printf("item %s: no store available", msg.itemID)
-	}
-	var activities []models.Activity
-	if s.store != nil {
-		activities, _ = s.store.PendingActivities(msg.itemID)
-		if item, err := s.store.GetItem(msg.itemID); err == nil {
-			dispatchItem = item
-			haveDispatchItem = true
-			beforeTurns = len(item.Turns)
-		}
 	}
 	// Clear before marking, not after: the pane renders the live log only for
 	// an acknowledged item, so an item that is acknowledged while a previous
@@ -1081,20 +987,23 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		live.clear()
 	}()
 
-	if !s.markAcknowledgedGoal(msg.itemID, msg.goalStartedAt) {
-		s.logger.Printf("item %s: skipping dispatch; status or goal admission changed", msg.itemID)
-		// Ordinary pending work will be rediscovered from the store once
-		// it can be admitted. A stale continuation leaves no saved request.
-		return
+	var activities []models.Activity
+	if s.store != nil {
+		item, err := s.store.AdmitDispatch(msg.itemID, msg.mode, msg.goalStartedAt)
+		if err != nil {
+			s.logger.Printf("item %s: cannot mark acknowledged: %v", msg.itemID, err)
+			return
+		}
+		if item.ID == "" {
+			s.logger.Printf("item %s: skipping dispatch; status, mode or goal changed", msg.itemID)
+			return
+		}
+		dispatchItem = item
+		haveDispatchItem = true
+		beforeTurns = len(item.Turns)
+		activities, _ = s.store.PendingActivities(msg.itemID)
 	}
 	runStarted = true
-	defer func() {
-		if s.store != nil {
-			if err := s.store.ClearDispatchAcknowledgment(msg.itemID); err != nil {
-				s.logger.Printf("item %s: cannot clear dispatch timing: %v", msg.itemID, err)
-			}
-		}
-	}()
 	s.session.mu.Lock()
 	sf, err := prepareItemSession(s.root, msg.itemID)
 	s.session.mu.Unlock()
@@ -1149,7 +1058,8 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		if s.store != nil {
 			instructions, _ = s.store.ProjectInstructions()
 			brief, _ = s.store.ProjectBrief()
-			if item, err := s.store.GetItem(msg.itemID); err == nil {
+			if haveDispatchItem {
+				item := dispatchItem
 				item.Mode = executionMode
 				context = boundedItemContext(item)
 				if partials, partialErr := s.store.ListPartialTraces(item.ID); partialErr == nil {
@@ -1246,7 +1156,7 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		if userInterrupted || (!shuttingDown && interrupted) || authenticationFailure {
 			nextStatus = models.StatusPendingUser
 		}
-		s.finishDispatch(msg.itemID, nextStatus, !interrupted && !authenticationFailure)
+		s.finishDispatch(msg.itemID, nextStatus, !interrupted)
 		// A turn cut short still happened: the provider has a session holding
 		// whatever the agent did before it was stopped. Persisting the id is
 		// what stops the resume cursor rewinding past that work — the id is
@@ -1263,7 +1173,12 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	postedAgentTurn := false
 	if s.store != nil {
 		if item, readErr := s.store.GetItem(msg.itemID); readErr == nil {
-			postedAgentTurn = len(item.Turns) > beforeTurns && len(item.Turns) > 0 && item.Turns[len(item.Turns)-1].Actor == models.ActorAgent
+			for i := beforeTurns; i < len(item.Turns); i++ {
+				if item.Turns[i].Actor == models.ActorAgent {
+					postedAgentTurn = true
+					break
+				}
+			}
 		}
 	}
 	if postedAgentTurn && len(activities) > 0 {
@@ -1284,43 +1199,6 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	s.logger.Printf("item %s: dispatch complete (session=%s is_error=%v duration_ms=%d cost_usd=%.4f num_turns=%d model=%s context_used=%d context_window=%d)",
 		msg.itemID, result.SessionID, result.IsError, result.DurationMs, result.TotalCostUSD, result.NumTurns,
 		result.Model, result.Context.UsedTokens, result.Context.WindowTokens)
-}
-
-// queueUserFollowup handles the race where a user writes a turn after this
-// dispatch starts but before it finishes. The provider's reply may otherwise
-// move the item back to pending-user and make the queued request stale; mark
-// it pending-agent again so the follow-up is admitted after this dispatch.
-func (s *Supervisor) queueUserFollowup(itemID string, beforeTurns int) {
-	if s.store == nil {
-		return
-	}
-	item, err := s.store.GetItem(itemID)
-	if err != nil || beforeTurns >= len(item.Turns) {
-		return
-	}
-	userTurn := false
-	for _, turn := range item.Turns[beforeTurns:] {
-		if turn.Actor == models.ActorUser {
-			userTurn = true
-			break
-		}
-	}
-	if !userTurn || item.Status == models.StatusBacklog || item.Status == models.StatusProposed || models.TerminalStatuses[item.Status] {
-		return
-	}
-	s.turnMu.Lock()
-	if s.turnCounts == nil {
-		s.turnCounts = make(map[string]int)
-	}
-	s.turnCounts[itemID] = len(item.Turns)
-	s.turnMu.Unlock()
-	if item.Status != models.StatusPendingAgent || item.DispatchHeld {
-		if _, err := s.store.SetStatusBy(itemID, models.StatusPendingAgent, models.ActorAgent); err != nil {
-			s.logger.Printf("cannot queue follow-up for item %s: %v", itemID, err)
-			return
-		}
-	}
-	s.enqueuePending(itemID)
 }
 
 // retainPartialTrace moves the completed live buffer into durable item state.
