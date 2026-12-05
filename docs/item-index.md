@@ -205,3 +205,28 @@ go test ./internal/store -run '^$' -bench '^BenchmarkItemIndex/(legacy-goal-summ
 
 These numbers measure eliminating unrelated summary decoding, not eliminating
 archive file opens/hashing. SQL search also uses this reconciliation path.
+
+Selected-conversation reads also use query-only reconciliation. SQL supplies
+inherited group and backlinks without decoding all summaries.
+MentionedItems/BacklinkItems check existence in the verified index and decode
+only matching conversations; index errors retain the source-parser fallback.
+This avoids GetItem's parent-history parse during a relationship lookup.
+
+For the same fixture, medians across three runs were:
+
+| Read | Before | After | Allocations before/after |
+| --- | ---: | ---: | ---: |
+| Selected ten-reply child | 4.24 ms | 2.76 ms | 1.01 MB / 0.33 MB |
+| Outgoing mentions, no existing targets | 91.3 ms | 5.38 ms | 28.41 MB / 0.28 MB |
+
+The outgoing benchmark uses a child whose replies mention a missing ID. It
+measures avoiding unrelated histories, not the cost of returning many large
+matching conversations. The legacy baseline includes the former authoritative
+GetItem call, whose group inheritance parses the long parent. Reproduce with:
+
+```sh
+go test ./internal/store -run '^$' -bench '^BenchmarkItemIndex/(indexed-selected|legacy-mentioned|sql-mentioned)$' -benchtime=1s -count=3
+```
+
+The selected baseline must be run on the revision preceding this optimization;
+the legacy-mentioned case retains the old algorithm for direct comparison.

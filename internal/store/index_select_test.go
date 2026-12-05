@@ -87,3 +87,59 @@ func TestSQLFilteredListingsMatchSource(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTargetedConversationsAndRelationsMatchSource(t *testing.T) {
+	s, root := indexStore(t)
+	child, err := s.CreateItem(models.ChannelInbox, "Child", "@"+root.ID, models.TypeThread, models.StatusActive, root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetGroup(root.ID, "inherited"); err != nil {
+		t.Fatal(err)
+	}
+	for step := 0; step < 3; step++ {
+		if step == 1 {
+			if _, err = s.AddTurn(root.ID, models.ActorUser, "mention @"+child.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if step == 2 {
+			// Direct file writes bypass watcher notifications and Store mutations.
+			item, err := s.GetItem(child.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item.Body = "no outgoing mentions"
+			if err = WriteItem(item, s.itemPath(item)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		all, err := s.ListItems(ListOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range all {
+			got, err := s.IndexedItem(want.ID)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("selected parity step %d: %+v want %+v, %v", step, got, want, err)
+			}
+			for _, incoming := range []bool{false, true} {
+				ids := map[string]bool{}
+				if incoming {
+					for _, id := range want.Backlinks {
+						ids[id] = true
+					}
+				} else {
+					for _, id := range want.Mentions {
+						ids[id] = true
+					}
+				}
+				expected := itemsWithIDs(all, ids)
+				got, err := s.relatedItems(want.ID, incoming)
+				if err != nil || !reflect.DeepEqual(got, expected) {
+					t.Fatalf("relation parity step %d incoming %v: %+v want %+v, %v", step, incoming, got, expected, err)
+				}
+			}
+		}
+	}
+}

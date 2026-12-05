@@ -592,6 +592,10 @@ func (s *Store) AddMention(firstID, secondID string) (models.Item, error) {
 
 // MentionedItems returns the items named by id's outgoing @mentions.
 func (s *Store) MentionedItems(id string) ([]models.Item, error) {
+	if result, err := s.relatedItems(id, false); err == nil {
+		return result, nil
+	}
+
 	item, err := s.GetItem(id)
 	if err != nil {
 		return nil, err
@@ -607,10 +611,12 @@ func (s *Store) MentionedItems(id string) ([]models.Item, error) {
 	return itemsWithIDs(all, ids), nil
 }
 
-// BacklinkItems returns items whose text mentions id. It scans the item files
-// at read time, so deleting an item leaves harmless dangling text rather than
-// requiring cleanup of a maintained reverse index.
+// BacklinkItems returns items whose text mentions id after source verification.
 func (s *Store) BacklinkItems(id string) ([]models.Item, error) {
+	if result, err := s.relatedItems(id, true); err == nil {
+		return result, nil
+	}
+
 	if _, err := s.GetItem(id); err != nil {
 		return nil, err
 	}

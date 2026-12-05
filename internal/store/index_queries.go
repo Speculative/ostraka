@@ -85,12 +85,19 @@ func (s *Store) IndexedItemVersion(id string) (models.Item, string, error) {
 	for attempt := 0; ; attempt++ {
 		var item models.Item
 		var hash string
-		records, unstable, err := s.readIndex(true, func(db *sql.DB) error {
+		unstable, err := s.readQueryIndex(func(db *sql.DB) error {
 			var data []byte
-			if err := db.QueryRow("SELECT item,sha256 FROM items WHERE id=? AND summary IS NOT NULL ORDER BY path LIMIT 1", id).Scan(&data, &hash); err != nil {
+			var group sql.NullString
+			if err := db.QueryRow("SELECT item,sha256,search_group FROM items WHERE id=? AND summary IS NOT NULL ORDER BY path LIMIT 1", id).Scan(&data, &hash, &group); err != nil {
 				return err
 			}
-			return json.Unmarshal(data, &item)
+			if err := json.Unmarshal(data, &item); err != nil {
+				return err
+			}
+			item.Group = group.String
+			backlinks, err := queryBacklinks(db, []string{id})
+			item.Backlinks = backlinks[id]
+			return err
 		})
 		if err != nil {
 			path, pathErr := s.pathForID(id)
@@ -107,17 +114,6 @@ func (s *Store) IndexedItemVersion(id string) (models.Item, string, error) {
 			}
 			sum := sha256.Sum256(data)
 			return s.inheritGroup(parsed), hex.EncodeToString(sum[:]), nil
-		}
-		metadata := make([]models.Item, 0, len(records))
-		for _, record := range records {
-			metadata = append(metadata, record.summary.Item)
-		}
-		for _, summary := range s.prepareListing(metadata, ListOpts{}) {
-			if summary.ID == id {
-				item.Group = summary.Group
-				item.Backlinks = summary.Backlinks
-				break
-			}
 		}
 		if !unstable || attempt == listRetries {
 			if item.ID == "" {

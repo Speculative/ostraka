@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/Speculative/ostraka/internal/models"
 	"sort"
 	"strings"
 )
@@ -105,4 +106,66 @@ func queryBacklinks(db *sql.DB, ids []string) (map[string][]string, error) {
 		}
 	}
 	return result, nil
+}
+
+// relatedItems decodes only matching conversations. Callers retain the source
+// parser fallback for index failures; existence is checked in the verified index.
+func (s *Store) relatedItems(id string, incoming bool) ([]models.Item, error) {
+	for attempt := 0; ; attempt++ {
+		var result []models.Item
+		unstable, err := s.readQueryIndex(func(db *sql.DB) error {
+			var exists int
+			if err := db.QueryRow("SELECT 1 FROM items WHERE id=? AND summary IS NOT NULL LIMIT 1", id).Scan(&exists); err != nil {
+				return err
+			}
+
+			predicate := `id IN (SELECT target FROM item_mentions JOIN items AS source ON source.path=item_mentions.path WHERE source.id=? AND source.` + canonicalItems + `)`
+			if incoming {
+				predicate = `path IN (SELECT path FROM item_mentions WHERE target=?)`
+			}
+			rows, err := db.Query("SELECT item,search_group FROM items WHERE "+canonicalItems+" AND "+predicate+" ORDER BY path", id)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var data []byte
+				var item models.Item
+				var group sql.NullString
+				if err = rows.Scan(&data, &group); err != nil {
+					rows.Close()
+					return err
+				}
+				if err = json.Unmarshal(data, &item); err != nil {
+					rows.Close()
+					return err
+				}
+				item.Group = group.String
+				result = append(result, item)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			ids := make([]string, 0, len(result))
+			for _, item := range result {
+				ids = append(ids, item.ID)
+			}
+			backlinks, err := queryBacklinks(db, ids)
+			if err != nil {
+				return err
+			}
+			for i := range result {
+				result[i].Backlinks = backlinks[result[i].ID]
+			}
+			sort.Slice(result, func(i, j int) bool { return result[i].Created.Before(result[j].Created) })
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !unstable || attempt == listRetries {
+			return result, nil
+		}
+	}
 }

@@ -262,7 +262,7 @@ func BenchmarkItemIndex(b *testing.B) {
 	if _, err := s.ListItems(ListOpts{}); err != nil {
 		b.Fatal(err)
 	}
-	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries", "full-text-search", "indexed-search", "indexed-selected", "sql-search-only", "legacy-goal-summaries", "sql-goal-summaries"} {
+	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries", "full-text-search", "indexed-search", "indexed-selected", "sql-search-only", "legacy-goal-summaries", "sql-goal-summaries", "legacy-mentioned", "sql-mentioned"} {
 		b.Run(mode, func(b *testing.B) {
 			b.ReportAllocs()
 			var queryDB *sql.DB
@@ -279,6 +279,28 @@ func BenchmarkItemIndex(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				switch mode {
+				case "legacy-mentioned":
+					item, err := s.GetItem(base.ID + "-0s")
+					if err != nil {
+						b.Fatal(err)
+					}
+					all, err := s.ListItems(ListOpts{})
+					if err != nil {
+						b.Fatal(err)
+					}
+					ids := map[string]bool{}
+					for _, id := range item.Mentions {
+						ids[id] = true
+					}
+					if len(itemsWithIDs(all, ids)) != 0 {
+						b.Fatal("unexpected match")
+					}
+				case "sql-mentioned":
+					items, err := s.MentionedItems(base.ID + "-0s")
+					if err != nil || len(items) != 0 {
+						b.Fatalf("mentions: %d %v", len(items), err)
+					}
+
 				case "legacy-goal-summaries":
 					records, _, err := s.readIndex(true)
 					if err != nil || len(records) != 101 {
