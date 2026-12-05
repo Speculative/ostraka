@@ -43,6 +43,31 @@ index deletion is never required for correctness because queries fall back to
 file parsing. The index contains conversation text, so treat it as project
 content when handling backups or deleting sensitive material.
 
+## SQL query APIs
+
+Schema version 2 adds ID, parent, status, mode, and channel columns, with
+indexes on ID, parent/status, status, and mode, plus a compact FTS5 trigram
+search index. `IndexedItem(id)` verifies
+source hashes and decodes only the requested conversation. Other item payloads
+are not selected or decoded. The authoritative `GetItem` path is unchanged.
+
+`SearchItemIDs(terms)` returns IDs rather than materializing conversation text
+in Go. Terms are ANDed, case-insensitive literal substrings, preserving the
+TUI vocabulary (metadata, inherited group, body, reply actors and contents).
+Terms of three or more runes use one trigram as an indexed candidate filter;
+SQL `instr` checks the complete term. Short terms use `instr` without a trigram
+filter. This preserves punctuation, Unicode, quoted phrases, and cross-field
+matches without imposing token/word search behavior. FTS positions are omitted
+because only candidate membership is needed. Using every overlapping trigram
+as a positional phrase was slower on the repeated-history benchmark.
+
+Search prefixes/suffixes belong to the file's verified hash. Resolved groups
+depend on other verified rows; reconciliation updates affected search entries
+in SQL when group inheritance changes, without decoding their conversations.
+Deletions, moves, invalid sources and duplicate-ID canonical paths are handled
+consistently with listings. SQL/schema failures use the source-backed fallback.
+These APIs reconcile and query inside the same SQLite transaction.
+
 ## Current scope and remaining work
 
 Supervisor startup scans, activity wake detection, goal polling, and goal-child
@@ -89,3 +114,25 @@ runs were:
 MB means decimal megabytes, not retained heap. Summary queries were about 33x
 faster than reparsing for this fixture. Cold rebuilds, provider work, filesystem
 watching, rendering, and initial search-string construction are not timed here.
+
+### Search and selected-conversation queries
+
+The same fixture now also benchmarks common-phrase search and fetching just
+one ten-reply child. In a later three-repetition run of the final SQL queries:
+
+| Read path | ms/op | MB allocated/op |
+| --- | ---: | ---: |
+| Full indexed items plus building/searching strings in Go | 46.53 | 38.09 |
+| SQL search including reconciliation/hash verification | 10.58 | 0.76 |
+| SQL search only, open connection, no reconciliation | 4.08 | 0.013 |
+| Selected ten-reply child including reconciliation | 5.00 | 0.96 |
+
+The phrase matches all 101 items, so this includes a deliberately broad result
+set. The selected-item result is for a small child, not the 2,000-reply root.
+Query-only timings exclude opening the database, source hashing and metadata
+reconciliation; they make the actual SQL work visible separately. Timing
+variation between runs is expected; compare paths in the same run.
+
+```sh
+go test ./internal/store -run '^$' -bench '^BenchmarkItemIndex/(full-text-search|indexed-search|sql-search-only|indexed-selected)$' -benchtime=1s -count=3
+```

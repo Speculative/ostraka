@@ -262,9 +262,21 @@ func BenchmarkItemIndex(b *testing.B) {
 	if _, err := s.ListItems(ListOpts{}); err != nil {
 		b.Fatal(err)
 	}
-	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries"} {
+	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries", "full-text-search", "indexed-search", "indexed-selected", "sql-search-only"} {
 		b.Run(mode, func(b *testing.B) {
 			b.ReportAllocs()
+			var queryDB *sql.DB
+			if mode == "sql-search-only" {
+				queryDB, err = sql.Open("sqlite", filepath.Join(s.Root, "cache", "items.sqlite"))
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer queryDB.Close()
+				if err = queryDB.Ping(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				switch mode {
 				case "parse-files":
@@ -288,6 +300,37 @@ func BenchmarkItemIndex(b *testing.B) {
 					if err != nil || len(items) != 101 {
 						b.Fatalf("listing: %d, %v", len(items), err)
 					}
+				case "full-text-search":
+					items, err := s.ListItems(ListOpts{})
+					if err != nil {
+						b.Fatal(err)
+					}
+					matches := 0
+					for _, item := range items {
+						prefix, suffix := itemSearchParts(item)
+						if strings.Contains(prefix+strings.ToLower(item.Group)+"\n"+suffix, "ordinary text") {
+							matches++
+						}
+					}
+					if matches != 101 {
+						b.Fatal("search lost items")
+					}
+				case "indexed-search":
+					ids, err := s.SearchItemIDs([]string{"ordinary text"})
+					if err != nil || len(ids) != 101 {
+						b.Fatalf("search: %d, %v", len(ids), err)
+					}
+				case "sql-search-only":
+					ids, err := querySearchIDs(queryDB, []string{"ordinary text"})
+					if err != nil || len(ids) != 101 {
+						b.Fatalf("search: %d, %v", len(ids), err)
+					}
+				case "indexed-selected":
+					item, err := s.IndexedItem(base.ID + "-0s")
+					if err != nil || len(item.Turns) != 10 {
+						b.Fatalf("selected item: %d, %v", len(item.Turns), err)
+					}
+
 				case "indexed-summaries":
 					items, err := s.ListItemSummaries(ListOpts{})
 					if err != nil || len(items) != 101 {

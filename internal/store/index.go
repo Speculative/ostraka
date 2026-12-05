@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Speculative/ostraka/internal/debuglog"
@@ -119,7 +120,7 @@ func (s *Store) indexedSnapshot(summariesOnly bool) ([]indexedItem, bool, error)
 	return records, unstable || !sameStrings(paths, after), nil
 }
 
-func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
+func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([]indexedItem, bool, error) {
 	dir := filepath.Join(s.Root, "cache")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, false, err
@@ -145,8 +146,11 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 		return nil, false, err
 	}
 	// Increment when the parser or derivation semantics change.
-	const indexVersion = 1
+	const indexVersion = 2
 	if version != indexVersion {
+		if _, err = db.Exec("DROP TABLE IF EXISTS item_search"); err != nil {
+			return nil, false, err
+		}
 		if _, err = db.Exec("DROP TABLE IF EXISTS items"); err != nil {
 			return nil, false, err
 		}
@@ -155,18 +159,33 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 		}
 	}
 	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS items (
-  path TEXT PRIMARY KEY, sha256 TEXT NOT NULL, summary BLOB, item BLOB
+  path TEXT PRIMARY KEY, sha256 TEXT NOT NULL, summary BLOB, item BLOB,
+  id TEXT, parent TEXT, status TEXT, mode TEXT, channel TEXT,
+  search_prefix TEXT, search_suffix TEXT, search_group TEXT
  )`); err != nil {
 		return nil, false, err
 	}
+	for _, statement := range []string{
+		"CREATE INDEX IF NOT EXISTS items_id ON items(id)",
+		"CREATE INDEX IF NOT EXISTS items_parent_status ON items(parent,status)",
+		"CREATE INDEX IF NOT EXISTS items_mode ON items(mode)",
+		"CREATE INDEX IF NOT EXISTS items_status ON items(status)",
+		"CREATE VIRTUAL TABLE IF NOT EXISTS item_search USING fts5(path UNINDEXED, text, tokenize='trigram', detail='none', columnsize=0)",
+	} {
+		if _, err = db.Exec(statement); err != nil {
+			return nil, false, err
+		}
+	}
+
 	type cached struct {
 		hash          string
+		group         sql.NullString
 		summary, item []byte
 	}
 	cache := make(map[string]cached)
-	query := "SELECT path, sha256, summary, item FROM items"
+	query := "SELECT path, sha256, summary, item, search_group FROM items"
 	if summariesOnly {
-		query = "SELECT path, sha256, summary, NULL FROM items"
+		query = "SELECT path, sha256, summary, NULL, search_group FROM items"
 	}
 	rows, err := db.Query(query)
 	if err != nil {
@@ -175,7 +194,7 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 	for rows.Next() {
 		var path string
 		var row cached
-		if err = rows.Scan(&path, &row.hash, &row.summary, &row.item); err != nil {
+		if err = rows.Scan(&path, &row.hash, &row.summary, &row.item, &row.group); err != nil {
 			rows.Close()
 			return nil, false, err
 		}
@@ -191,6 +210,8 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 		return nil, false, err
 	}
 	var records []indexedItem
+	pathsByID := make(map[string][]string)
+	searchGroups := make(map[string]sql.NullString)
 	buffer := make([]byte, 32*1024)
 	unstable := false
 	for _, path := range paths {
@@ -200,11 +221,15 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 			return nil, false, err
 		}
 		previous, exists := cache[key]
+		searchGroups[key] = previous.group
 		delete(cache, key)
 		hash, err := hashIndexFile(path, buffer)
 		if err != nil {
 			if os.IsNotExist(err) {
 				unstable = true
+			}
+			if _, err = db.Exec("DELETE FROM item_search WHERE path=?", key); err != nil {
+				return nil, false, err
 			}
 			if _, err = db.Exec("DELETE FROM items WHERE path=?", key); err != nil {
 				return nil, false, err
@@ -222,6 +247,7 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 			}
 			if err == nil {
 				records = append(records, record)
+				pathsByID[record.summary.ID] = append(pathsByID[record.summary.ID], key)
 				continue
 			}
 			// An undecodable row is disposable; repair it from the source bytes.
@@ -248,10 +274,19 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 				return nil, false, err
 			}
 		}
-		if _, err = db.Exec("INSERT OR REPLACE INTO items(path,sha256,summary,item) VALUES(?,?,?,?)", key, hash, summaryJSON, itemJSON); err != nil {
+		prefix, suffix := itemSearchParts(item)
+		if _, err = db.Exec("DELETE FROM item_search WHERE path=?", key); err != nil {
 			return nil, false, err
 		}
+		if _, err = db.Exec(`INSERT OR REPLACE INTO items(
+          path,sha256,summary,item,id,parent,status,mode,channel,search_prefix,search_suffix,search_group
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)`, key, hash, summaryJSON, itemJSON,
+			item.ID, item.Parent, item.Status, item.Mode, item.Channel, prefix, suffix); err != nil {
+			return nil, false, err
+		}
+		searchGroups[key] = sql.NullString{}
 		if parseErr == nil {
+			pathsByID[record.summary.ID] = append(pathsByID[record.summary.ID], key)
 			if summariesOnly {
 				record.item = models.Item{}
 			}
@@ -259,7 +294,40 @@ func (s *Store) readIndex(summariesOnly bool) ([]indexedItem, bool, error) {
 		}
 	}
 	for path := range cache {
+		if _, err = db.Exec("DELETE FROM item_search WHERE path=?", path); err != nil {
+			return nil, false, err
+		}
 		if _, err = db.Exec("DELETE FROM items WHERE path=?", path); err != nil {
+			return nil, false, err
+		}
+	}
+	// Group inheritance depends on other verified files. Rebuild only search
+	// entries whose resolved group changed; the stored prefix/suffix let SQL
+	// do this without loading or decoding conversation text in Go.
+	metadata := make([]models.Item, 0, len(records))
+	for _, record := range records {
+		metadata = append(metadata, record.summary.Item)
+	}
+	for _, item := range s.prepareListing(metadata, ListOpts{}) {
+		for _, path := range pathsByID[item.ID] {
+			previous := searchGroups[path]
+			if previous.Valid && previous.String == item.Group {
+				continue
+			}
+			if _, err = db.Exec("UPDATE items SET search_group=? WHERE path=?", item.Group, path); err != nil {
+				return nil, false, err
+			}
+			if _, err = db.Exec("DELETE FROM item_search WHERE path=?", path); err != nil {
+				return nil, false, err
+			}
+			if _, err = db.Exec(`INSERT INTO item_search(path,text)
+          SELECT path,search_prefix || ? || char(10) || search_suffix FROM items WHERE path=?`, strings.ToLower(item.Group), path); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	for _, query := range queries {
+		if err = query(db); err != nil {
 			return nil, false, err
 		}
 	}
