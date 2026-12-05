@@ -48,7 +48,7 @@ type statusSavedMsg struct {
 	queue  bool
 	err    error
 }
-type watchEventMsg struct{}
+type watchEventMsg struct{ liveOnly bool }
 type errMsg error
 type draftCheckpointMsg struct{ sequence int }
 type draftSafetyMsg struct{}
@@ -158,18 +158,18 @@ var (
 
 // startWatcher returns a channel that receives a signal whenever any file under
 // root changes. Rapid events are coalesced: at most one pending signal at a time.
-func startWatcher(root string) (<-chan struct{}, error) {
+func startWatcher(root string) (<-chan watchEventMsg, error) {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, err
-	}
-	if err := w.Add(root); err != nil {
-		w.Close()
 		return nil, err
 	}
 	// Drafts are created lazily by the store. Create the directory before
 	// watching so the first draft and every later atomic replacement are seen.
 	if err := os.MkdirAll(filepath.Join(root, "drafts"), 0700); err != nil {
+		w.Close()
+		return nil, err
+	}
+	if err := w.Add(root); err != nil {
 		w.Close()
 		return nil, err
 	}
@@ -185,20 +185,25 @@ func startWatcher(root string) (<-chan struct{}, error) {
 		}
 	}
 
-	ch := make(chan struct{}, 1) // buffered: coalesces rapid bursts
+	ch := make(chan watchEventMsg, 1) // buffered: coalesces rapid bursts
 	go func() {
 		defer w.Close()
 		for {
 			select {
-			case _, ok := <-w.Events:
+			case event, ok := <-w.Events:
 				if !ok {
 					return
 				}
-				// Non-blocking send: if a signal is already pending, drop this one.
-				select {
-				case ch <- struct{}{}:
-				default:
+				// Atomic-write staging files and diagnostics are not UI state.
+				name := filepath.Base(event.Name)
+				if event.Op == fsnotify.Chmod || strings.HasPrefix(name, ".atomic-") || strings.HasPrefix(name, ".tmp-") || strings.HasPrefix(name, "debug.jsonl") {
+					continue
 				}
+				next := watchEventMsg{liveOnly: filepath.Dir(event.Name) == filepath.Join(root, "supervisor") && strings.HasPrefix(name, "live-")}
+				// Merge with a pending signal: a durable change must never be
+				// downgraded to a live-only refresh by a later progress write.
+				coalesceWatchEvent(ch, next)
+
 			case _, ok := <-w.Errors:
 				if !ok {
 					return
@@ -209,13 +214,23 @@ func startWatcher(root string) (<-chan struct{}, error) {
 	return ch, nil
 }
 
+// coalesceWatchEvent has one producer (the filesystem watcher). A durable
+// notification dominates every live-only notification already buffered.
+func coalesceWatchEvent(ch chan watchEventMsg, next watchEventMsg) {
+	select {
+	case pending := <-ch:
+		next.liveOnly = next.liveOnly && pending.liveOnly
+	default:
+	}
+	ch <- next
+}
+
 // waitForWatch bridges the fsnotify goroutine into bubbletea. It blocks until a
 // signal arrives, returns a watchEventMsg, and is re-issued after each event so
 // the watch loop continues indefinitely.
-func waitForWatch(ch <-chan struct{}) tea.Cmd {
+func waitForWatch(ch <-chan watchEventMsg) tea.Cmd {
 	return func() tea.Msg {
-		<-ch
-		return watchEventMsg{}
+		return <-ch
 	}
 }
 
@@ -288,7 +303,7 @@ func loadModelsCmd(sup supervisorClient, provider supervisor.Provider) tea.Cmd {
 type model struct {
 	shortcuts viewport.Model
 	store     *store.Store
-	watchCh   <-chan struct{}
+	watchCh   <-chan watchEventMsg
 	sup       supervisorClient
 
 	view  listView
@@ -598,7 +613,7 @@ func isSpaceKey(msg tea.KeyMsg) bool {
 	return msg.Type == tea.KeySpace || msg.String() == "space" || msg.String() == " "
 }
 
-func newModel(s *store.Store, watchCh <-chan struct{}, sup supervisorClient) model {
+func newModel(s *store.Store, watchCh <-chan watchEventMsg, sup supervisorClient) model {
 	ta := textarea.New()
 	ta.Placeholder = "Add turn… (ctrl+s to submit, esc to cancel)"
 	ta.ShowLineNumbers = false
@@ -922,6 +937,26 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.requestItemsLoad(m.view, m.showBacklog)
 
 	case watchEventMsg:
+		if msg.liveOnly {
+			// Streaming output cannot change item ordering or pending activity.
+			// In particular, do not synchronously scan the store via the waker.
+			if m.projectPane == 0 && !m.draftSelected {
+				wasAtBottom := m.conv.AtBottom()
+				prevActivities, prevPartials := m.convActivities, m.convPartials
+				m.updateConv()
+				// Journals are read directly by updateConv, so a live event
+				// can display durable content before its reload arrives.
+				// Account for that content now rather than consuming its
+				// notification when the later reload compares these counters.
+				if wasAtBottom || m.conv.PastBottom() {
+					m.conv.GotoBottom()
+					m.newBelow = false
+				} else if m.convActivities > prevActivities || m.convPartials > prevPartials {
+					m.newBelow = true
+				}
+			}
+			return m, waitForWatch(m.watchCh)
+		}
 		if waker, ok := m.sup.(activityWaker); ok {
 			waker.EnqueuePendingActivityRoots()
 		}

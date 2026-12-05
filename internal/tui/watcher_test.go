@@ -84,3 +84,50 @@ func TestStartWatcherSignalsForSharedDrafts(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveWatcherRefreshDoesNotReloadItems(t *testing.T) {
+	watchCh := make(chan watchEventMsg, 1)
+	watchCh <- watchEventMsg{liveOnly: true}
+	m := newModel(nil, watchCh, nil)
+	m.itemsLoadGeneration = 12
+	next, cmd := m.Update(watchEventMsg{liveOnly: true})
+	if got := next.(model).itemsLoadGeneration; got != 12 {
+		t.Fatalf("live refresh requested a full store load: generation %d", got)
+	}
+	if got := cmd(); got != (watchEventMsg{liveOnly: true}) {
+		t.Fatalf("live refresh should only rearm watcher, got %T", got)
+	}
+}
+
+func TestWatcherIgnoresDiagnosticsAndAtomicStaging(t *testing.T) {
+	root := t.TempDir()
+	supervisor := filepath.Join(root, "supervisor")
+	if err := os.Mkdir(supervisor, 0755); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := startWatcher(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"debug.jsonl", "debug.jsonl.1", ".atomic-staging"} {
+		if err := os.WriteFile(filepath.Join(supervisor, name), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case msg := <-ch:
+		t.Fatalf("non-state writes triggered a refresh: %+v", msg)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := os.WriteFile(filepath.Join(supervisor, "live-item.txt"), []byte("progress"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-ch:
+		if !msg.liveOnly {
+			t.Fatal("live progress requested a full store refresh")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no live refresh")
+	}
+}

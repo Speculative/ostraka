@@ -1158,8 +1158,8 @@ func TestProjectContextIgnoresQueuedItemReloads(t *testing.T) {
 }
 
 func TestProjectContextWatcherOnlyRearms(t *testing.T) {
-	watchCh := make(chan struct{}, 1)
-	watchCh <- struct{}{}
+	watchCh := make(chan watchEventMsg, 1)
+	watchCh <- watchEventMsg{}
 	m := model{
 		view:        channelView(models.ChannelInbox),
 		projectPane: 2,
