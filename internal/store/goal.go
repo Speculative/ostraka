@@ -10,7 +10,18 @@ import (
 // GoalItem returns the sole goal-mode item, including an armed goal. Callers
 // must fail closed if this invariant was broken by a manual file edit.
 func (s *Store) GoalItem() (models.Item, bool, error) {
-	items, err := s.ListItems(ListOpts{})
+	metadata, found, err := s.GoalMetadata()
+	if err != nil || !found {
+		return models.Item{}, found, err
+	}
+	item, err := s.GetItem(metadata.ID)
+	return item, err == nil, err
+}
+
+// GoalMetadata returns goal state without loading conversation text. Each
+// query reconciles source hashes, including external CLI/manual changes.
+func (s *Store) GoalMetadata() (models.Item, bool, error) {
+	items, err := s.ListItemSummaries(ListOpts{})
 	if err != nil {
 		return models.Item{}, false, err
 	}
@@ -23,7 +34,7 @@ func (s *Store) GoalItem() (models.Item, bool, error) {
 		if found {
 			return models.Item{}, false, fmt.Errorf("multiple goal-mode items: %s and %s", goal.ID, item.ID)
 		}
-		goal, found = item, true
+		goal, found = item.Item, true
 	}
 	return goal, found, nil
 }

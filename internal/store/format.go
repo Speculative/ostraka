@@ -129,6 +129,11 @@ func ParseItem(path string) (models.Item, error) {
 		return models.Item{}, err
 	}
 
+	return parseItemData(path, data)
+}
+
+// parseItemData parses exactly the bytes whose hash is stored in the index.
+func parseItemData(path string, data []byte) (models.Item, error) {
 	content := string(data)
 	if !strings.HasPrefix(content, "---\n") {
 		return models.Item{}, fmt.Errorf("missing frontmatter in %s", path)

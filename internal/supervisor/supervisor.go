@@ -281,7 +281,7 @@ func (s *Supervisor) goalPaused() bool {
 	if s.store == nil {
 		return false
 	}
-	goal, found, err := s.store.GoalItem()
+	goal, found, err := s.store.GoalMetadata()
 	return err == nil && found && goal.Goal != nil && goal.Goal.Paused
 }
 
@@ -375,7 +375,7 @@ func (s *Supervisor) interruptTurns(itemID string) error {
 		return nil
 	}
 	if s.store != nil {
-		if goal, found, _ := s.store.GoalItem(); found && goal.Goal != nil {
+		if goal, found, _ := s.store.GoalMetadata(); found && goal.Goal != nil {
 			s.pauseDispatches()
 		}
 	}
@@ -583,7 +583,7 @@ func (s *Supervisor) recoverStaleDispatches() {
 		return
 	}
 	acknowledged := models.StatusAgentAcknowledged
-	items, err := s.store.ListItems(store.ListOpts{Status: &acknowledged})
+	items, err := s.store.ListItemSummaries(store.ListOpts{Status: &acknowledged})
 	if err != nil {
 		s.logger.Printf("cannot scan for interrupted dispatches: %v", err)
 		return
@@ -681,7 +681,7 @@ func (s *Supervisor) EnqueuePendingActivityRoots() {
 	if s.store == nil {
 		return
 	}
-	items, err := s.store.ListItems(store.ListOpts{})
+	items, err := s.store.ListItemSummaries(store.ListOpts{})
 	if err != nil {
 		s.logger.Printf("cannot scan activity roots: %v", err)
 		return
@@ -736,7 +736,7 @@ func (s *Supervisor) seedTurnCounts() {
 	if s.store == nil {
 		return
 	}
-	items, err := s.store.ListItems(store.ListOpts{})
+	items, err := s.store.ListItemSummaries(store.ListOpts{})
 	if err != nil {
 		s.logger.Printf("cannot seed turn counts: %v", err)
 		return
@@ -746,7 +746,7 @@ func (s *Supervisor) seedTurnCounts() {
 		s.turnCounts = make(map[string]int)
 	}
 	for _, item := range items {
-		s.turnCounts[item.ID] = len(item.Turns)
+		s.turnCounts[item.ID] = item.TurnCount
 	}
 	s.turnMu.Unlock()
 }
@@ -756,9 +756,9 @@ func (s *Supervisor) seedTurnCounts() {
 // composer enqueues directly, but external writes only arrive here through
 // fsnotify. A turn count baseline avoids treating the supervisor's own agent
 // reply and status transitions as new work.
-func (s *Supervisor) enqueueNewUserTurns(items []models.Item) {
+func (s *Supervisor) enqueueNewUserTurns(items []store.ItemSummary) {
 	for _, item := range items {
-		current := len(item.Turns)
+		current := item.TurnCount
 		s.turnMu.Lock()
 		if s.turnCounts == nil {
 			s.turnCounts = make(map[string]int)
@@ -769,13 +769,7 @@ func (s *Supervisor) enqueueNewUserTurns(items []models.Item) {
 		if !seen || current <= previous || previous < 0 || previous > current {
 			continue
 		}
-		userTurn := false
-		for _, turn := range item.Turns[previous:] {
-			if turn.Actor == models.ActorUser {
-				userTurn = true
-				break
-			}
-		}
+		userTurn := item.LastUserTurn > previous
 		if !userTurn || item.Status == models.StatusBacklog || item.Status == models.StatusProposed || models.TerminalStatuses[item.Status] {
 			continue
 		}
@@ -850,14 +844,14 @@ func (s *Supervisor) run() {
 		var goalErr error
 		if s.store != nil {
 			var found bool
-			goal, found, goalErr = s.store.GoalItem()
+			goal, found, goalErr = s.store.GoalMetadata()
 			goalActive = found && goal.Goal != nil
 		}
 		if goalActive && !goal.Goal.Paused && !s.DispatchPauseSnapshot() {
 			// Children are single-turn delegates. Queue them before the parent's
 			// next continuation so serialized code work can actually make progress.
 			if goal.Parent == "" {
-				items, _ := s.store.ListItems(store.ListOpts{})
+				items, _ := s.store.ListItemSummaries(store.ListOpts{})
 				for _, child := range items {
 					if child.Parent != goal.ID || child.Status != models.StatusPendingAgent || activeItems[child.ID] {
 						continue
@@ -1203,7 +1197,7 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	if err != nil {
 		if executionMode == models.AgentModeGoal && s.store != nil && dispatchItem.Goal != nil {
 			// A failure from an ended/replaced goal must not pause its successor.
-			if goal, found, _ := s.store.GoalItem(); found && goal.ID == msg.itemID && goal.Goal != nil && goal.Goal.StartedAt.Equal(dispatchItem.Goal.StartedAt) {
+			if goal, found, _ := s.store.GoalMetadata(); found && goal.ID == msg.itemID && goal.Goal != nil && goal.Goal.StartedAt.Equal(dispatchItem.Goal.StartedAt) {
 				s.pauseDispatches()
 			}
 		}

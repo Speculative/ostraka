@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -160,69 +159,15 @@ func (s *Store) ListItems(opts ListOpts) ([]models.Item, error) {
 }
 
 func (s *Store) listOnce(opts ListOpts) (items []models.Item, unstable bool, err error) {
-	paths, err := s.allPaths()
+	records, unstable, err := s.indexedSnapshot(false)
 	if err != nil {
 		return nil, false, err
 	}
-	seen := make(map[string]bool, len(paths))
-	var parsed []models.Item
-	for _, p := range paths {
-		item, err := ParseItem(p)
-		if err != nil {
-			if os.IsNotExist(err) {
-				unstable = true
-			}
-			continue
-		}
-		// A move writes the new location before removing the old, so an item
-		// can legitimately be readable from both at once. Report it once.
-		if seen[item.ID] {
-			continue
-		}
-		item = s.inheritGroup(item)
-		seen[item.ID] = true
-		parsed = append(parsed, item)
+	parsed := make([]models.Item, 0, len(records))
+	for _, record := range records {
+		parsed = append(parsed, record.item)
 	}
-
-	// Backlinks are a read-time view over the text-owned outgoing mentions.
-	// Build them after parsing the complete collection so filtered listings do
-	// not hide the source of a backlink.
-	byMentionedID := make(map[string][]string)
-	for _, item := range parsed {
-		for _, mentionedID := range item.Mentions {
-			byMentionedID[mentionedID] = appendUnique(byMentionedID[mentionedID], item.ID)
-		}
-	}
-	for i := range parsed {
-		parsed[i].Backlinks = append([]string(nil), byMentionedID[parsed[i].ID]...)
-	}
-
-	for _, item := range parsed {
-		if opts.Group != nil && item.Group != *opts.Group {
-			continue
-		}
-
-		if opts.Channel != nil && item.Channel != *opts.Channel {
-			continue
-		}
-		if opts.Status != nil && item.Status != *opts.Status {
-			continue
-		}
-		items = append(items, item)
-	}
-	// A move renames across directories, and allPaths globs them one at a
-	// time — so a scan can miss an item that was in the directory already
-	// globbed and arrives in one not yet globbed. Nothing fails to parse in
-	// that case, so re-scan and compare: a listing that changed underneath us
-	// is one we cannot trust to be complete.
-	if after, err := s.allPaths(); err == nil && !sameStrings(paths, after) {
-		unstable = true
-	}
-
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Created.Before(items[j].Created)
-	})
-	return items, unstable, nil
+	return s.prepareListing(parsed, opts), unstable, nil
 }
 
 func sameStrings(a, b []string) bool {
