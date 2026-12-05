@@ -262,7 +262,7 @@ func BenchmarkItemIndex(b *testing.B) {
 	if _, err := s.ListItems(ListOpts{}); err != nil {
 		b.Fatal(err)
 	}
-	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries", "full-text-search", "indexed-search", "indexed-selected", "sql-search-only"} {
+	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries", "full-text-search", "indexed-search", "indexed-selected", "sql-search-only", "legacy-goal-summaries", "sql-goal-summaries"} {
 		b.Run(mode, func(b *testing.B) {
 			b.ReportAllocs()
 			var queryDB *sql.DB
@@ -279,6 +279,17 @@ func BenchmarkItemIndex(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				switch mode {
+				case "legacy-goal-summaries":
+					records, _, err := s.readIndex(true)
+					if err != nil || len(records) != 101 {
+						b.Fatalf("legacy summaries: %d %v", len(records), err)
+					}
+				case "sql-goal-summaries":
+					_, found, err := s.GoalMetadata()
+					if err != nil || found {
+						b.Fatalf("goal: %v %v", found, err)
+					}
+
 				case "parse-files":
 					paths, err := s.allPaths()
 					if err != nil {

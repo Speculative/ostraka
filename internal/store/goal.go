@@ -21,7 +21,8 @@ func (s *Store) GoalItem() (models.Item, bool, error) {
 // GoalMetadata returns goal state without loading conversation text. Each
 // query reconciles source hashes, including external CLI/manual changes.
 func (s *Store) GoalMetadata() (models.Item, bool, error) {
-	items, err := s.ListItemSummaries(ListOpts{})
+	mode := models.AgentModeGoal
+	items, err := s.ListItemSummaries(ListOpts{Mode: &mode})
 	if err != nil {
 		return models.Item{}, false, err
 	}

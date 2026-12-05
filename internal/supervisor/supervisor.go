@@ -851,7 +851,8 @@ func (s *Supervisor) run() {
 			// Children are single-turn delegates. Queue them before the parent's
 			// next continuation so serialized code work can actually make progress.
 			if goal.Parent == "" {
-				items, _ := s.store.ListItemSummaries(store.ListOpts{})
+				status := models.StatusPendingAgent
+				items, _ := s.store.ListItemSummaries(store.ListOpts{Parent: &goal.ID, Status: &status})
 				for _, child := range items {
 					if child.Parent != goal.ID || child.Status != models.StatusPendingAgent || activeItems[child.ID] {
 						continue

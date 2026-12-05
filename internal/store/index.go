@@ -67,6 +67,50 @@ func summarizeItem(item models.Item) ItemSummary {
 // It hashes every file, including archived items: timestamps alone cannot
 // detect same-size manual edits with a restored modification time.
 func (s *Store) ListItemSummaries(opts ListOpts) ([]ItemSummary, error) {
+	if opts == (ListOpts{}) {
+		return s.listAllItemSummaries(opts)
+	}
+	defer debuglog.Span("store.summaries")()
+	if opts.Channel != nil {
+		if err := ValidateChannel(*opts.Channel); err != nil {
+			return nil, err
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		var summaries []ItemSummary
+		unstable, err := s.readQueryIndex(func(db *sql.DB) error {
+			var queryErr error
+			summaries, queryErr = querySummaryRows(db, opts)
+			return queryErr
+		})
+		if err != nil {
+			records, changed, readErr := s.indexedSnapshot(true)
+			if readErr != nil {
+				return nil, readErr
+			}
+			raw := make([]models.Item, 0, len(records))
+			byID := map[string]ItemSummary{}
+			for _, record := range records {
+				raw = append(raw, record.summary.Item)
+				if _, ok := byID[record.summary.ID]; !ok {
+					byID[record.summary.ID] = record.summary
+				}
+			}
+			summaries = nil
+			for _, item := range s.prepareListing(raw, opts) {
+				summary := byID[item.ID]
+				summary.Item = item
+				summaries = append(summaries, summary)
+			}
+			unstable = changed
+		}
+		if !unstable || attempt == listRetries {
+			return summaries, nil
+		}
+	}
+}
+
+func (s *Store) listAllItemSummaries(opts ListOpts) ([]ItemSummary, error) {
 	defer debuglog.Span("store.summaries")()
 	if opts.Channel != nil {
 		if err := ValidateChannel(*opts.Channel); err != nil {
@@ -98,6 +142,11 @@ func (s *Store) ListItemSummaries(opts ListOpts) ([]ItemSummary, error) {
 		}
 	}
 }
+
+// indexedSnapshot uses SQLite only as a disposable acceleration layer. If the
+// index is unavailable/corrupt, fall back to the original file parser. No item
+// mutation depends on committing index changes. Closing each connection keeps
+// short-lived CLI Store instances from leaking handles.
 
 // indexedSnapshot uses SQLite only as a disposable acceleration layer. If the
 // index is unavailable/corrupt, fall back to the original file parser. No item
@@ -146,6 +195,17 @@ func (s *Store) indexedSnapshot(summariesOnly bool) ([]indexedItem, bool, error)
 }
 
 func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([]indexedItem, bool, error) {
+	return s.readIndexMode(summariesOnly, true, queries...)
+}
+
+// readQueryIndex reconciles hashes without hydrating unrelated payloads or
+// summaries. Cross-file search/group derivation is needed only after changes.
+func (s *Store) readQueryIndex(queries ...func(*sql.DB) error) (bool, error) {
+	_, unstable, err := s.readIndexMode(true, false, queries...)
+	return unstable, err
+}
+
+func (s *Store) readIndexMode(summariesOnly, projectRecords bool, queries ...func(*sql.DB) error) ([]indexedItem, bool, error) {
 	dir := filepath.Join(s.Root, "cache")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, false, err
@@ -171,8 +231,11 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 		return nil, false, err
 	}
 	// Increment when the parser or derivation semantics change.
-	const indexVersion = 3
+	const indexVersion = 4
 	if version != indexVersion {
+		if _, err = db.Exec("DROP TABLE IF EXISTS item_mentions"); err != nil {
+			return nil, false, err
+		}
 		if _, err = db.Exec("DROP TABLE IF EXISTS item_search"); err != nil {
 			return nil, false, err
 		}
@@ -192,6 +255,8 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 	}
 	for _, statement := range []string{
 		"CREATE INDEX IF NOT EXISTS items_id ON items(id)",
+		"CREATE TABLE IF NOT EXISTS item_mentions(path TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(path,target))",
+		"CREATE INDEX IF NOT EXISTS mentions_target ON item_mentions(target,path)",
 		"CREATE INDEX IF NOT EXISTS items_parent_status ON items(parent,status)",
 		"CREATE INDEX IF NOT EXISTS items_mode ON items(mode)",
 		"CREATE INDEX IF NOT EXISTS items_status ON items(status)",
@@ -205,12 +270,16 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 	type cached struct {
 		hash          string
 		group         sql.NullString
+		valid         bool
 		summary, item []byte
 	}
 	cache := make(map[string]cached)
-	query := "SELECT path, sha256, summary, item, search_group FROM items"
+	query := "SELECT path, sha256, summary, item, search_group, summary IS NOT NULL FROM items"
 	if summariesOnly {
-		query = "SELECT path, sha256, summary, NULL, search_group FROM items"
+		query = "SELECT path, sha256, summary, NULL, search_group, summary IS NOT NULL FROM items"
+	}
+	if !projectRecords {
+		query = "SELECT path,sha256,NULL,NULL,search_group,summary IS NOT NULL FROM items"
 	}
 	rows, err := db.Query(query)
 	if err != nil {
@@ -219,7 +288,7 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 	for rows.Next() {
 		var path string
 		var row cached
-		if err = rows.Scan(&path, &row.hash, &row.summary, &row.item, &row.group); err != nil {
+		if err = rows.Scan(&path, &row.hash, &row.summary, &row.item, &row.group, &row.valid); err != nil {
 			rows.Close()
 			return nil, false, err
 		}
@@ -239,6 +308,7 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 	searchGroups := make(map[string]sql.NullString)
 	buffer := make([]byte, 32*1024)
 	unstable := false
+	changed := false
 	for _, path := range paths {
 		// Paths are relative so a project and its index can move together.
 		key, err := filepath.Rel(s.Root, path)
@@ -253,6 +323,10 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 			if os.IsNotExist(err) {
 				unstable = true
 			}
+			changed = true
+			if _, err = db.Exec("DELETE FROM item_mentions WHERE path=?", key); err != nil {
+				return nil, false, err
+			}
 			if _, err = db.Exec("DELETE FROM item_search WHERE path=?", key); err != nil {
 				return nil, false, err
 			}
@@ -263,6 +337,9 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 		}
 		record := indexedItem{}
 		if exists && previous.hash == hash {
+			if !projectRecords {
+				continue
+			}
 			if previous.summary == nil {
 				continue
 			} // unchanged invalid item
@@ -278,6 +355,7 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 			}
 			// An undecodable row is disposable; repair it from the source bytes.
 		}
+		changed = true
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, false, err
@@ -301,6 +379,16 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 			}
 		}
 		prefix, suffix := itemSearchParts(item)
+		if _, err = db.Exec("DELETE FROM item_mentions WHERE path=?", key); err != nil {
+			return nil, false, err
+		}
+		if parseErr == nil {
+			for _, target := range item.Mentions {
+				if _, err = db.Exec("INSERT OR IGNORE INTO item_mentions(path,target) VALUES(?,?)", key, target); err != nil {
+					return nil, false, err
+				}
+			}
+		}
 		if _, err = db.Exec("DELETE FROM item_search WHERE path=?", key); err != nil {
 			return nil, false, err
 		}
@@ -321,6 +409,10 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 		}
 	}
 	for path := range cache {
+		changed = true
+		if _, err = db.Exec("DELETE FROM item_mentions WHERE path=?", path); err != nil {
+			return nil, false, err
+		}
 		if _, err = db.Exec("DELETE FROM item_search WHERE path=?", path); err != nil {
 			return nil, false, err
 		}
@@ -328,31 +420,64 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 			return nil, false, err
 		}
 	}
-	// Group inheritance depends on other verified files. Rebuild only search
-	// entries whose resolved group changed; the stored prefix/suffix let SQL
-	// do this without loading or decoding conversation text in Go.
-	metadata := make([]models.Item, 0, len(records))
-	for _, record := range records {
-		metadata = append(metadata, record.summary.Item)
+	if !projectRecords && changed {
+		// Rehydrate metadata only when source changes can affect inheritance.
+		// Unchanged query-only reads never deserialize the archive summaries.
+		records = nil
+		pathsByID = make(map[string][]string)
+		rows, err := db.Query("SELECT path,summary FROM items WHERE summary IS NOT NULL ORDER BY path")
+		if err != nil {
+			return nil, false, err
+		}
+		for rows.Next() {
+			var path string
+			var data []byte
+			var record indexedItem
+			if err = rows.Scan(&path, &data); err != nil {
+				rows.Close()
+				return nil, false, err
+			}
+			if err = json.Unmarshal(data, &record.summary); err != nil {
+				rows.Close()
+				return nil, false, err
+			}
+			records = append(records, record)
+			pathsByID[record.summary.ID] = append(pathsByID[record.summary.ID], path)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, false, err
+		}
 	}
-	for _, item := range s.prepareListing(metadata, ListOpts{}) {
-		for _, path := range pathsByID[item.ID] {
-			previous := searchGroups[path]
-			if previous.Valid && previous.String == item.Group {
-				continue
-			}
-			if _, err = db.Exec("UPDATE items SET search_group=? WHERE path=?", item.Group, path); err != nil {
-				return nil, false, err
-			}
-			if _, err = db.Exec("DELETE FROM item_search WHERE path=?", path); err != nil {
-				return nil, false, err
-			}
-			if _, err = db.Exec(`INSERT INTO item_search(path,text)
+	if projectRecords || changed {
+		// Group inheritance depends on other verified files. Rebuild only search
+		// entries whose resolved group changed; the stored prefix/suffix let SQL
+		// do this without loading or decoding conversation text in Go.
+		metadata := make([]models.Item, 0, len(records))
+		for _, record := range records {
+			metadata = append(metadata, record.summary.Item)
+		}
+		for _, item := range s.prepareListing(metadata, ListOpts{}) {
+			for _, path := range pathsByID[item.ID] {
+				previous := searchGroups[path]
+				if previous.Valid && previous.String == item.Group {
+					continue
+				}
+				if _, err = db.Exec("UPDATE items SET search_group=? WHERE path=?", item.Group, path); err != nil {
+					return nil, false, err
+				}
+				if _, err = db.Exec("DELETE FROM item_search WHERE path=?", path); err != nil {
+					return nil, false, err
+				}
+				if _, err = db.Exec(`INSERT INTO item_search(path,text)
           SELECT path,search_prefix || ? || char(10) || search_suffix FROM items WHERE path=?`, strings.ToLower(item.Group), path); err != nil {
-				return nil, false, err
+					return nil, false, err
+				}
 			}
 		}
 	}
+
 	for _, query := range queries {
 		if err = query(db); err != nil {
 			return nil, false, err
@@ -405,6 +530,12 @@ func (s *Store) prepareListing(parsed []models.Item, opts ListOpts) []models.Ite
 			}
 		}
 		item.Backlinks = backlinks[item.ID]
+		if opts.Parent != nil && item.Parent != *opts.Parent {
+			continue
+		}
+		if opts.Mode != nil && item.Mode != *opts.Mode {
+			continue
+		}
 		if opts.Group != nil && item.Group != *opts.Group {
 			continue
 		}

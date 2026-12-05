@@ -28,6 +28,8 @@ type ListOpts struct {
 	Channel *models.Channel
 	Status  *models.Status
 	Group   *string
+	Parent  *string
+	Mode    *models.AgentMode
 }
 
 var groupRe = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)

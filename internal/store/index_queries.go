@@ -38,7 +38,7 @@ func itemSearchParts(item models.Item) (string, string) {
 func (s *Store) SearchItemIDs(terms []string) (map[string]bool, error) {
 	for attempt := 0; ; attempt++ {
 		result := make(map[string]bool)
-		_, unstable, err := s.readIndex(true, func(db *sql.DB) error {
+		unstable, err := s.readQueryIndex(func(db *sql.DB) error {
 			var queryErr error
 			result, queryErr = querySearchIDs(db, terms)
 			return queryErr

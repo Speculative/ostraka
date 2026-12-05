@@ -178,3 +178,30 @@ model, not terminal repainting or SQL execution. SQL commands run off the event
 loop; results arrive after the debounce interval plus background read/query
 time. The debounce was benchmarked separately after the list benchmark run.
 These are warm read-path measurements, not cold process-startup guarantees.
+
+## Targeted metadata queries
+
+Filtered summary reads apply channel/status/group/parent/mode predicates in
+SQL before decoding summaries. Goal polling queries only goal-mode rows;
+active-root child scheduling queries the parent's pending-agent children.
+An indexed mention table supplies backlinks from the whole canonical
+collection, even when the mentioning item is outside the filter.
+Schema version 4 rebuilds this table from the same hashed source bytes.
+
+Query-only reconciliation hashes all sources but does not decode unrelated
+summaries on unchanged reads. Source changes still reconcile inherited groups
+across the collection before executing the query. Unfiltered summary lists
+retain the bulk projection path: benchmarking found that SQL plus backlink
+assembly was slower for a request that needs every summary.
+
+On the 101-item/3,000-reply fixture, three repetitions measured median
+goal-discovery reads of 4.14 ms / 790 KB for the previous bulk metadata read
+and 2.56 ms / 283 KB for the targeted SQL read (no goal present). Both include
+source verification. Reproduce with:
+
+```sh
+go test ./internal/store -run '^$' -bench '^BenchmarkItemIndex/(legacy-goal-summaries|sql-goal-summaries)$' -benchtime=1s -count=3
+```
+
+These numbers measure eliminating unrelated summary decoding, not eliminating
+archive file opens/hashing. SQL search also uses this reconciliation path.
