@@ -14,10 +14,8 @@ each. Half the children are archived. The largest fixture has 501 items and
 Fixture creation and initial rendering are outside the measured interval.
 
 Each operation changes the live snapshot, delivers a refresh, and renders the
-120 by 40 TUI view. Both paths use the same fixture. `legacy` reconstructs the
-pre-fix live event path through the durable-event handler: it invokes the real
-supervisor activity scan, executes the item-load command, and delivers the
-result to the model. `current` delivers a live-only event. Supervisor dispatch
+120 by 40 TUI view. Both paths use the same fixture. `durable` invokes the real supervisor activity scan, executes the current
+summary-load command, and delivers the result to the model. `current` delivers a live-only event. Supervisor dispatch
 and filesystem watcher goroutines are not started. Commands run serially to
 measure total refresh work; this is not a measurement of event-loop latency.
 The benchmark asserts that the final live progress reaches the conversation.
@@ -28,6 +26,12 @@ keyboard interaction. The root has an acknowledged status but no active goal
 scheduler; live refresh itself does not depend on goal mode. Normal tests
 cover watcher classification and bypassing item reloads. Conversation rendering
 and root activity reads still have costs that can grow with history size.
+
+The table below records the pre-index measurements at commit `0c83735`.
+The current benchmark labels its comparison `durable`: it measures today's
+supervisor scan/summary reload path versus a live-only refresh. Both current
+paths benefit from the later SQL/TUI changes, so current timings should not be
+interpreted as a reproduction of the historical pre-index baseline.
 
 ## Sample results
 

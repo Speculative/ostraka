@@ -307,7 +307,7 @@ func (m model) beginReviewQuestion(forceDestination bool) (tea.Model, tea.Cmd) {
 func (m model) openReviewDestinationPicker(anchor *models.ReviewAnchor) (tea.Model, tea.Cmd) {
 	m.refreshReviewList()
 	if m.allItems == nil {
-		items, err := m.store.ListItems(store.ListOpts{})
+		items, err := listRows(m.store)
 		if err != nil {
 			m.err = err
 			return m, nil

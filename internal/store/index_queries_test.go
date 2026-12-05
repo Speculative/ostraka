@@ -196,3 +196,34 @@ func TestIndexedSearchUsesCanonicalDuplicatePath(t *testing.T) {
 		t.Fatalf("search missed canonical duplicate: %v, %v", ids, err)
 	}
 }
+
+func TestIndexedItemVersionsMatchSummaryHashes(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		s, item := indexStore(t)
+		if fallback {
+			if err := os.WriteFile(filepath.Join(s.Root, "cache"), []byte("blocked"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		summaries, err := s.ListItemSummaries(ListOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, hash, err := s.IndexedItemVersion(item.ID)
+		if err != nil || len(summaries) != 1 || hash == "" || summaries[0].SourceHash != hash || !reflect.DeepEqual(loaded, item) {
+			t.Fatalf("version mismatch (fallback=%v): summaries=%+v hash=%s err=%v", fallback, summaries, hash, err)
+		}
+		previous := hash
+		if _, err = s.AddTurn(item.ID, models.ActorUser, "changed source"); err != nil {
+			t.Fatal(err)
+		}
+		summaries, err = s.ListItemSummaries(ListOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, hash, err = s.IndexedItemVersion(item.ID)
+		if err != nil || hash == previous || hash != summaries[0].SourceHash || len(loaded.Turns) != 2 {
+			t.Fatalf("changed version mismatch (fallback=%v): %s, %v", fallback, hash, err)
+		}
+	}
+}

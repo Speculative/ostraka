@@ -45,7 +45,7 @@ content when handling backups or deleting sensitive material.
 
 ## SQL query APIs
 
-Schema version 2 adds ID, parent, status, mode, and channel columns, with
+The current schema retains ID, parent, status, mode, and channel columns, with
 indexes on ID, parent/status, status, and mode, plus a compact FTS5 trigram
 search index. `IndexedItem(id)` verifies
 source hashes and decodes only the requested conversation. Other item payloads
@@ -76,11 +76,27 @@ of newly appended user turns without loading the conversation. Full item
 listings reuse indexed parsed items. `GetItem`, mutations, and dispatch still
 read authoritative files directly.
 
-The TUI still requests full indexed items and eagerly builds search strings;
-it has not yet moved to summary-only lists, selected-conversation loading, or
-SQL full-text queries. This is the next read-path conversion. The index avoids
-repeated Markdown parsing, but does not yet eliminate all eager history
-materialization at startup.
+The TUI uses summary-only list snapshots, including the metadata needed for
+activity ordering, agent wake controls, family grouping and session pickers.
+Schema version 3 adds last-agent-activity metadata. List projections are derived
+state and are excluded from public item JSON and Markdown writes.
+
+Only the selected conversation is loaded, asynchronously, and its contents are
+cached by source hash. Live refreshes reuse that version. Responses for another
+selection or source revision cannot overwrite the current reading pane. A
+source revision overtaking the list triggers a metadata reload before display.
+New replies retain bottom-following, scroll position and notification behavior.
+
+Text filters use asynchronous SQL ID searches with a 35 ms debounce; outdated
+debounce events do no SQL work. Field-only filters stay local. Query generations
+reject stale results, including results predating a durable list reload, and
+canceling the filter restores the prior query and selection after any pending
+search completes. No eager full-history search strings are built in the normal
+TUI path. Reparent/review destination picker fallbacks also use summaries.
+
+Remaining audit work covers relationship and scheduler callers that can use
+targeted SQL metadata queries, and redundant reconciliation between related
+reads. These APIs still hash source files for each independent read.
 
 A cold rebuild and every changed long item still require a full parse. With
 whole-file Markdown rewrites, adding a turn invalidates that item's hash and
@@ -136,3 +152,29 @@ variation between runs is expected; compare paths in the same run.
 ```sh
 go test ./internal/store -run '^$' -bench '^BenchmarkItemIndex/(full-text-search|indexed-search|sql-search-only|indexed-selected)$' -benchtime=1s -count=3
 ```
+
+## TUI benchmark
+
+```sh
+go test ./internal/tui -run '^$' -bench '^BenchmarkTUIIndexedReads$' -benchtime=1s -count=3
+```
+
+The warm fixture adds a small active item to the archived 101-item/3,000-reply
+fixture, so startup selects a small conversation while the long history is
+archived. The eager baseline reproduces the previous full-item load and eager
+search-string construction. Measurements include applying the list snapshot to
+the model. Medians of three runs on the same machine:
+
+| TUI operation | Time | Allocated/op |
+| --- | ---: | ---: |
+| Eager list load/apply | 44.08 ms | 34.93 MB |
+| Summary list load/apply | 5.59 ms | 1.41 MB |
+| Summary list plus selected conversation | 11.31 ms | 2.54 MB |
+| Eager filter-key work | 6.10 ms | 61.9 KB |
+| SQL filter-key scheduling with debounce | 1.08 us | 648 B |
+
+Filter-key timings measure applying a newly typed missing-text query to the
+model, not terminal repainting or SQL execution. SQL commands run off the event
+loop; results arrive after the debounce interval plus background read/query
+time. The debounce was benchmarked separately after the list benchmark run.
+These are warm read-path measurements, not cold process-startup guarantees.

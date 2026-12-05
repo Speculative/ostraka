@@ -289,7 +289,7 @@ func TestSpaceFoldsFamiliesInItemListAndTracesInReadingPane(t *testing.T) {
 	}
 
 	next, _ = m.handleNavKey(tea.KeyMsg{Type: tea.KeyRight})
-	m = next.(model)
+	m = finishSelectedRead(t, next.(model))
 	next, _ = m.handleNavKey(tea.KeyMsg{Type: tea.KeySpace})
 	m = next.(model)
 	if m.convSelection < 0 || !m.traceExpanded[traceSelectionKey(item.ID, m.convSelectable[m.convSelection])] {

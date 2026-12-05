@@ -71,6 +71,9 @@ func rankOf(s models.Status) int {
 // lastActivity is when the item last changed hands. The body is the opening
 // statement, so an item with no turns yet is as old as its creation.
 func lastActivity(item models.Item) time.Time {
+	if item.Projection != nil {
+		return item.Projection.LastActivity
+	}
 	if n := len(item.Turns); n > 0 {
 		return item.Turns[n-1].Timestamp
 	}

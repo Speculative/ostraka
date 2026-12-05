@@ -23,9 +23,22 @@ import (
 // are tied to the same SHA-256 as the parsed metadata in the SQLite row.
 type ItemSummary struct {
 	models.Item
-	TurnCount    int
-	LastUserTurn int // one-based ordinal, zero when no user turn exists
-	LastActivity time.Time
+	TurnCount         int
+	LastUserTurn      int // one-based ordinal, zero when no user turn exists
+	LastActivity      time.Time
+	SourceHash        string `json:"-"`
+	LastAgentActivity time.Time
+}
+
+// ListItem preserves summary metadata on a lightweight UI row.
+func (summary ItemSummary) ListItem() models.Item {
+	item := summary.Item
+	lastActor := models.ActorAgent
+	if summary.TurnCount > 0 && summary.LastUserTurn == summary.TurnCount {
+		lastActor = models.ActorUser
+	}
+	item.Projection = &models.ItemProjection{SourceHash: summary.SourceHash, TurnCount: summary.TurnCount, LastActor: lastActor, LastActivity: summary.LastActivity, LastAgentActivity: summary.LastAgentActivity}
+	return item
 }
 
 type indexedItem struct {
@@ -39,6 +52,9 @@ func summarizeItem(item models.Item) ItemSummary {
 		summary.LastActivity = item.Turns[len(item.Turns)-1].Timestamp
 	}
 	for i, turn := range item.Turns {
+		if turn.Actor == models.ActorAgent && turn.Timestamp.After(summary.LastAgentActivity) {
+			summary.LastAgentActivity = turn.Timestamp
+		}
 		if turn.Actor == models.ActorUser {
 			summary.LastUserTurn = i + 1
 		}
@@ -100,7 +116,14 @@ func (s *Store) indexedSnapshot(summariesOnly bool) ([]indexedItem, bool, error)
 	records = nil
 	unstable = false
 	for _, path := range paths {
-		item, err := ParseItem(path)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				unstable = true
+			}
+			continue
+		}
+		item, err := parseItemData(path, data)
 		if err != nil {
 			if os.IsNotExist(err) {
 				unstable = true
@@ -108,6 +131,8 @@ func (s *Store) indexedSnapshot(summariesOnly bool) ([]indexedItem, bool, error)
 			continue
 		}
 		record := indexedItem{summary: summarizeItem(item)}
+		sum := sha256.Sum256(data)
+		record.summary.SourceHash = hex.EncodeToString(sum[:])
 		if !summariesOnly {
 			record.item = item
 		}
@@ -146,7 +171,7 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 		return nil, false, err
 	}
 	// Increment when the parser or derivation semantics change.
-	const indexVersion = 2
+	const indexVersion = 3
 	if version != indexVersion {
 		if _, err = db.Exec("DROP TABLE IF EXISTS item_search"); err != nil {
 			return nil, false, err
@@ -246,6 +271,7 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 				err = json.Unmarshal(previous.item, &record.item)
 			}
 			if err == nil {
+				record.summary.SourceHash = hash
 				records = append(records, record)
 				pathsByID[record.summary.ID] = append(pathsByID[record.summary.ID], key)
 				continue
@@ -287,6 +313,7 @@ func (s *Store) readIndex(summariesOnly bool, queries ...func(*sql.DB) error) ([
 		searchGroups[key] = sql.NullString{}
 		if parseErr == nil {
 			pathsByID[record.summary.ID] = append(pathsByID[record.summary.ID], key)
+			record.summary.SourceHash = hash
 			if summariesOnly {
 				record.item = models.Item{}
 			}

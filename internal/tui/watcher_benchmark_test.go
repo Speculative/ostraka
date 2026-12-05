@@ -13,8 +13,9 @@ import (
 )
 
 // BenchmarkLiveWatcherRefresh measures one delivered live-progress notification,
-// including a changed live snapshot, conversation refresh, and View. Legacy reconstructs the pre-fix path:
-// synchronous supervisor scan, asynchronous store load, then itemsLoadedMsg.
+// including a changed live snapshot, conversation refresh, and View. Durable
+// uses the current persistent-change path: supervisor scan, asynchronous
+// summary load, then itemsLoadedMsg. Both paths benefit from the SQL index.
 // The commands are run serially here to measure total work, not event-loop
 // scheduling latency. No provider or watcher goroutine is started.
 func BenchmarkLiveWatcherRefresh(b *testing.B) {
@@ -55,10 +56,10 @@ func BenchmarkLiveWatcherRefresh(b *testing.B) {
 			if err := os.WriteFile(filepath.Join(st.Root, "supervisor", "live-"+root.ID+".txt"), []byte("Live benchmark progress"), 0600); err != nil {
 				b.Fatal(err)
 			}
-			for _, legacy := range []bool{true, false} {
+			for _, durable := range []bool{true, false} {
 				name := "current"
-				if legacy {
-					name = "legacy"
+				if durable {
+					name = "durable"
 				}
 				b.Run(name, func(b *testing.B) {
 					m := newModel(st, nil, sup)
@@ -74,15 +75,16 @@ func BenchmarkLiveWatcherRefresh(b *testing.B) {
 						}
 					}
 					m.updateConv()
+					m = finishSelectedRead(b, m)
 					b.ReportAllocs()
 					b.ResetTimer()
 					for i := 0; i < b.N; i++ {
 						if err := os.WriteFile(filepath.Join(st.Root, "supervisor", "live-"+root.ID+".txt"), []byte(fmt.Sprintf("Live benchmark progress %d", i)), 0600); err != nil {
 							b.Fatal(err)
 						}
-						next, _ := m.Update(watchEventMsg{liveOnly: !legacy})
+						next, _ := m.Update(watchEventMsg{liveOnly: !durable})
 						m = next.(model)
-						if legacy {
+						if durable {
 							loaded := loadItemsCmd(st, m.view, m.showBacklog, m.itemsLoadGeneration)()
 							if err, ok := loaded.(errMsg); ok {
 								b.Fatal(err)

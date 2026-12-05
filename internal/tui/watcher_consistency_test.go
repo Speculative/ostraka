@@ -30,7 +30,7 @@ func watcherFixture(t *testing.T) (model, *store.Store, string) {
 	m.showBacklog, m.backlogVisibilityInitialized = true, true
 	m = m.recalcLayout()
 	next, _ := m.Update(loadItemsCmd(s, m.view, m.showBacklog, m.itemsLoadGeneration)())
-	m = next.(model)
+	m = finishSelectedRead(t, next.(model))
 	if m.conv.TotalLineCount() <= m.conv.Height {
 		t.Fatal("fixture is not scrollable")
 	}
@@ -115,7 +115,7 @@ func TestLiveRefreshDuringReplyCompletion(t *testing.T) {
 				t.Fatal("live refresh invalidated durable load")
 			}
 			next, _ := m.Update(loaded)
-			m = next.(model)
+			m = finishSelectedRead(t, next.(model))
 			if m.convLive != 0 || !strings.Contains(watcherConversation(m), "Completed response") {
 				t.Fatal("reply did not replace live trace")
 			}

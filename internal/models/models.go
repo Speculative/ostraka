@@ -223,7 +223,19 @@ type Goal struct {
 	StartedAt time.Time `json:"started_at" yaml:"started_at"`
 }
 
+// ItemProjection describes a list snapshot without conversation text. It is
+// derived state, never written to Markdown or exposed in item JSON.
+type ItemProjection struct {
+	SourceHash        string
+	TurnCount         int
+	LastActor         Actor
+	LastActivity      time.Time
+	LastAgentActivity time.Time
+}
+
 type Item struct {
+	Projection *ItemProjection `json:"-"`
+
 	DispatchAcknowledgedAt time.Time
 	ID                     string
 	Channel                Channel

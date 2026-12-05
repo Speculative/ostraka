@@ -33,6 +33,7 @@ import (
 // generation prevents an older asynchronous snapshot from repainting over a
 // newer refresh.
 type itemsLoadedMsg struct {
+	summaries     bool
 	items         []models.Item
 	allItems      []models.Item
 	backlogOrder  []string
@@ -234,13 +235,12 @@ func waitForWatch(ch <-chan watchEventMsg) tea.Cmd {
 	}
 }
 
-// loadItemsCmd loads the items for a view in a bubbletea goroutine. It reads
-// the whole store and filters in memory: a view is a question about status as
-// well as channel, and the store's one-status filter cannot express "every
-// live status" or "the terminal status".
+// loadItemsCmd loads lightweight summaries in a Bubble Tea goroutine. Views
+// filter the metadata snapshot locally; conversation text is loaded separately
+// for the selected item and free-text searches run through SQL.
 func loadItemsCmd(s *store.Store, v listView, showBacklog bool, generation uint64) tea.Cmd {
 	return func() tea.Msg {
-		items, err := s.ListItems(store.ListOpts{})
+		items, err := listRows(s)
 		if err != nil {
 			return errMsg(err)
 		}
@@ -254,6 +254,7 @@ func loadItemsCmd(s *store.Store, v listView, showBacklog bool, generation uint6
 		}
 		shown, hidden := v.prepare(items, showBacklog)
 		return itemsLoadedMsg{
+			summaries:     true,
 			items:         shown,
 			allItems:      items,
 			backlogOrder:  backlogOrder,
@@ -320,13 +321,24 @@ type model struct {
 	showBacklog                  bool
 	backlogVisibilityInitialized bool
 	// hiddenBacklog is how many items the current view is suppressing.
-	hiddenBacklog   int
-	items           []models.Item
-	allItems        []models.Item
-	familySummaries map[string]familySummary
-	backlogOrder    []string
-	searchIndex     map[string]string
-	selected        int
+	hiddenBacklog             int
+	items                     []models.Item
+	allItems                  []models.Item
+	familySummaries           map[string]familySummary
+	backlogOrder              []string
+	searchIndex               map[string]string
+	summaryMode               bool
+	conversationItem          models.Item
+	conversationHash          string
+	conversationRequestedID   string
+	conversationRequestedHash string
+	pendingReadCmds           []tea.Cmd
+	searchGeneration          uint64
+	searchMatches             map[string]bool
+	searchAppliedQuery        string
+	searchRequestedQuery      string
+	filterRestoreID           string
+	selected                  int
 	// Right-pane dialogs and readers leave the item list unchanged. Reuse the
 	// left panel while they are open instead of restyling every item on each key.
 	modalListPanelCache      string
@@ -723,6 +735,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		nm.modalListPanelCache = nm.renderListPanel()
 		nm.modalListPanelCacheValid = true
 	}
+	cmd = nm.flushReadCommands(cmd)
 	return nm, cmd
 }
 
@@ -760,6 +773,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case conversationLoadedMsg:
+		return m.handleConversationLoaded(msg)
+	case searchReadyMsg:
+		return m.handleSearchReady(msg)
+	case searchLoadedMsg:
+		return m.handleSearchLoaded(msg)
 	case itemsLoadedMsg:
 		if msg.generation != m.itemsLoadGeneration {
 			return m, nil
@@ -809,6 +828,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.childMoveConflict = m.childMoveConflict || conflict
 				}
 			}
+			m.summaryMode = msg.summaries
 			m.allItems = msg.allItems
 			m.familySummaries = summarizeFamilies(msg.allItems)
 			if m.backlogMoveMode {
@@ -816,7 +836,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.backlogOrder = msg.backlogOrder
 			m.childOrders = msg.childOrders
-			m.searchIndex = buildItemSearchIndex(msg.allItems)
+			if m.summaryMode {
+				m.searchIndex = nil
+				m.queueSQLSearch(true)
+			} else {
+				m.searchIndex = buildItemSearchIndex(msg.allItems)
+			}
 		}
 		if !m.backlogVisibilityInitialized && msg.allItems != nil && m.view == channelView(models.ChannelInbox) && m.listBaseAvailRows() > 0 {
 			m.showBacklog = m.shouldShowBacklogInitially(msg.allItems)
@@ -1220,6 +1245,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "ctrl+c":
 		m.filterQuery = m.filterBefore
+		m.filterRestoreID = m.filterBeforeSelectedID
 		m.applyListFilter()
 		if m.filterBeforeSelectedID != "" {
 			m.restoreSelection(m.filterBeforeSelectedID)
@@ -1227,6 +1253,9 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.mode = modeNav
 		m.filterInput.Blur()
+		if m.searchRequestedQuery == "" {
+			m.filterRestoreID = ""
+		}
 		return m, nil
 	case "enter":
 		m.filterQuery = strings.TrimSpace(m.filterInput.Value())
@@ -1305,7 +1334,7 @@ func (m model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.updateConv()
 		return m, nil
 	case msg.Type == tea.KeyRight || msg.Type == tea.KeyShiftRight || msg.String() == "l":
-		if m.projectPane == 0 && len(m.convSelectable) == 0 {
+		if m.projectPane == 0 && len(m.convSelectable) == 0 && (m.conversationRequestedID == "" || m.conversationRequestedID != m.selectedID()) {
 			return m, nil
 		}
 		m.focus = focusReadingPane
@@ -2038,7 +2067,7 @@ func (m model) beginReparent() (tea.Model, tea.Cmd) {
 	}
 	allItems := m.allItems
 	if len(allItems) == 0 {
-		allItems, err = m.store.ListItems(store.ListOpts{})
+		allItems, err = listRows(m.store)
 		if err != nil {
 			m.err = err
 			return m, nil
@@ -2883,6 +2912,9 @@ func wakesAgent(s models.Status) bool {
 // whether there is anything for a dispatch to respond to. An item with no
 // turns counts: its body is the user's opening statement.
 func awaitingAgent(item models.Item) bool {
+	if item.Projection != nil {
+		return item.Projection.TurnCount == 0 || item.Projection.LastActor == models.ActorUser
+	}
 	if len(item.Turns) == 0 {
 		return true
 	}
@@ -2896,21 +2928,17 @@ func (m *model) reload() {
 	// flight. Increment before reading so even an early error invalidates the
 	// older result.
 	m.itemsLoadGeneration++
-	items, err := m.store.ListItems(store.ListOpts{})
-	if err != nil {
-		m.err = err
+	loaded := loadItemsCmd(m.store, m.view, m.showBacklog, m.itemsLoadGeneration)()
+	msg, ok := loaded.(itemsLoadedMsg)
+	if !ok {
+		m.err = loaded.(error)
 		return
 	}
-	backlogOrder, err := m.store.BacklogOrderFor(items)
-	if err != nil {
-		m.err = err
-		return
-	}
-	childOrders, err := m.store.ChildOrdersFor(items)
-	if err != nil {
-		m.err = err
-		return
-	}
+	items := msg.allItems
+	m.summaryMode = true
+
+	backlogOrder, childOrders := msg.backlogOrder, msg.childOrders
+
 	if m.childMoveMode {
 		current := findItem(items, m.selectedID())
 		if current.ID == "" || current.Parent != m.childMoveParent || models.TerminalStatuses[current.Status] {
@@ -2930,7 +2958,8 @@ func (m *model) reload() {
 	}
 	m.backlogOrder = backlogOrder
 	m.childOrders = childOrders
-	m.searchIndex = buildItemSearchIndex(items)
+	m.searchIndex = nil
+	m.queueSQLSearch(true)
 	m.items, m.hiddenBacklog = m.prepareVisibleItems(items)
 }
 
@@ -3449,13 +3478,29 @@ func (m model) prepareVisibleItems(all []models.Item) ([]models.Item, int) {
 		}
 		childOrders[m.childMoveParent] = m.childMoveOrder
 	}
-	filtered := filterItemsIndexed(all, m.filterQuery, m.searchIndex)
+	var filtered []models.Item
+	if m.summaryMode {
+		filter := parseListFilter(m.filterQuery)
+		hasTerms := len(filter.terms) > 0
+		filter.terms = nil
+		for _, item := range all {
+			if !filter.matchesText(item, "") {
+				continue
+			}
+			if hasTerms && m.searchMatches != nil && !m.searchMatches[item.ID] {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+	} else {
+		filtered = filterItemsIndexed(all, m.filterQuery, m.searchIndex)
+	}
 	return m.view.prepareGroupedWithOrdersAndContext(filtered, all, m.showBacklog, m.collapsed, order, childOrders)
 }
 
-// applyListFilter reapplies the current query synchronously. Search changes
-// are local to the already-loaded item snapshot, so typing never waits for a
-// filesystem scan or races an asynchronous watcher reload.
+// applyListFilter applies metadata clauses locally and schedules debounced
+// SQL work for text terms. Existing results remain visible while a newer query
+// runs; generation guards reject stale responses.
 func (m *model) applyListFilter() {
 	if m.allItems == nil && m.items != nil {
 		// Unit-level and pre-load models may only have a visible slice. Keep a
@@ -3463,7 +3508,11 @@ func (m *model) applyListFilter() {
 		m.allItems = append([]models.Item(nil), m.items...)
 		m.familySummaries = summarizeFamilies(m.allItems)
 	}
-	if m.searchIndex == nil {
+	if m.summaryMode {
+		if m.queueSQLSearch(false) {
+			return
+		}
+	} else if m.searchIndex == nil {
 		m.searchIndex = buildItemSearchIndex(m.allItems)
 	}
 	previousID := m.selectedID()
@@ -5470,7 +5519,10 @@ func (m *model) updateConv() {
 		m.convItemID = ""
 		return
 	}
-	item := m.items[m.selected]
+	item, ready := m.selectedConversation(m.items[m.selected])
+	if !ready {
+		return
+	}
 	m.convItemID = item.ID
 	m.convTurns = len(item.Turns)
 	var activities []models.Activity

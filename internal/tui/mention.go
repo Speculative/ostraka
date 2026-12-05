@@ -153,6 +153,9 @@ func rankMentionCandidates(query string, items []models.Item) []models.Item {
 // lastAgentActivity leaves items with no agent replies at zero so creating an
 // item or adding a user turn cannot displace a session with completed work.
 func lastAgentActivity(item models.Item) time.Time {
+	if item.Projection != nil {
+		return item.Projection.LastAgentActivity
+	}
 	var latest time.Time
 	for _, turn := range item.Turns {
 		if turn.Actor == models.ActorAgent && turn.Timestamp.After(latest) {

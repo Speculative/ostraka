@@ -1,9 +1,12 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -73,17 +76,37 @@ func (s *Store) SearchItemIDs(terms []string) (map[string]bool, error) {
 // IndexedItem loads just one cached conversation after verifying source
 // hashes. Mutations/dispatch admission continue to use authoritative GetItem.
 func (s *Store) IndexedItem(id string) (models.Item, error) {
+	item, _, err := s.IndexedItemVersion(id)
+	return item, err
+}
+
+// IndexedItemVersion returns the hash for the exact decoded conversation.
+func (s *Store) IndexedItemVersion(id string) (models.Item, string, error) {
 	for attempt := 0; ; attempt++ {
 		var item models.Item
+		var hash string
 		records, unstable, err := s.readIndex(true, func(db *sql.DB) error {
 			var data []byte
-			if err := db.QueryRow("SELECT item FROM items WHERE id=? AND summary IS NOT NULL ORDER BY path LIMIT 1", id).Scan(&data); err != nil {
+			if err := db.QueryRow("SELECT item,sha256 FROM items WHERE id=? AND summary IS NOT NULL ORDER BY path LIMIT 1", id).Scan(&data, &hash); err != nil {
 				return err
 			}
 			return json.Unmarshal(data, &item)
 		})
 		if err != nil {
-			return s.GetItem(id)
+			path, pathErr := s.pathForID(id)
+			if pathErr != nil {
+				return models.Item{}, "", pathErr
+			}
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return models.Item{}, "", readErr
+			}
+			parsed, parseErr := parseItemData(path, data)
+			if parseErr != nil {
+				return models.Item{}, "", parseErr
+			}
+			sum := sha256.Sum256(data)
+			return s.inheritGroup(parsed), hex.EncodeToString(sum[:]), nil
 		}
 		metadata := make([]models.Item, 0, len(records))
 		for _, record := range records {
@@ -98,9 +121,9 @@ func (s *Store) IndexedItem(id string) (models.Item, error) {
 		}
 		if !unstable || attempt == listRetries {
 			if item.ID == "" {
-				return models.Item{}, fmt.Errorf("item %q not found", id)
+				return models.Item{}, "", fmt.Errorf("item %q not found", id)
 			}
-			return item, nil
+			return item, hash, nil
 		}
 	}
 }
