@@ -49,7 +49,7 @@ func relationshipContext(s *store.Store, item models.Item) string {
 		}
 	}
 	if item.Parent == "" {
-		if all, err := s.ListItems(store.ListOpts{}); err == nil {
+		if all, err := s.ListItemSummaries(store.ListOpts{Parent: &item.ID}); err == nil {
 			for _, child := range all {
 				if child.Parent == item.ID {
 					sb.WriteString(fmt.Sprintf("\nsubthread: %s — %s [%s]", child.ID, child.Title, child.Status))

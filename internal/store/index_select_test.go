@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/Speculative/ostraka/internal/models"
 )
@@ -141,5 +142,41 @@ func TestTargetedConversationsAndRelationsMatchSource(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSummaryBacklogOrderPreservesFamilyReplyActivity(t *testing.T) {
+	s, root := indexStore(t)
+	root.Status = models.StatusBacklog
+	root.Turns = []models.Turn{{Actor: models.ActorUser, Timestamp: root.Created.Add(time.Hour), Content: "root reply"}}
+	if err := WriteItem(root, s.itemPath(root)); err != nil {
+		t.Fatal(err)
+	}
+	other := root
+	other.ID = "other-backlog-root"
+	other.Created = root.Created.Add(time.Minute)
+	other.Turns = nil
+	if err := WriteItem(other, s.itemPath(other)); err != nil {
+		t.Fatal(err)
+	}
+	child := root
+	child.ID = "archived-child"
+	child.Parent = other.ID
+	child.Status = models.StatusArchived
+	child.Turns = []models.Turn{{Actor: models.ActorAgent, Timestamp: root.Created.Add(2 * time.Hour), Content: "latest family reply"}}
+	if err := WriteItem(child, s.itemPath(child)); err != nil {
+		t.Fatal(err)
+	}
+	full, err := s.ListItems(ListOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.BacklogOrderFor(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.BacklogOrder()
+	if err != nil || !reflect.DeepEqual(got, want) || len(got) != 2 || got[0] != other.ID {
+		t.Fatalf("order %v want %v: %v", got, want, err)
 	}
 }

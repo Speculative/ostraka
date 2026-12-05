@@ -230,3 +230,36 @@ go test ./internal/store -run '^$' -bench '^BenchmarkItemIndex/(indexed-selected
 
 The selected baseline must be run on the revision preceding this optimization;
 the legacy-mentioned case retains the old algorithm for direct comparison.
+
+## Lifecycle and ordering reads
+
+Filtered ListItems calls select matching payloads in SQL before decoding.
+Goal-child turn reconciliation uses a parent filter. Dispatch relationship
+headers, root closure/deletion checks, child ordering, backlog ordering, and
+reparent validation use summary metadata. Backlog family ordering retains
+summary last-activity timestamps, including archived-child replies.
+Reparenting hydrates only rewritten items from authoritative files under the
+item mutation lock; summary projections are never used as write payloads.
+
+On the same fixture, three-run median measurements were:
+
+| Read | Former broad read | Targeted/summary read |
+| --- | ---: | ---: |
+| All 100 direct-child conversations | 29.1 ms / 13.44 MB | 18.7 ms / 4.73 MB |
+| Backlog order, no backlog roots | 29.4 ms / 13.44 MB | 4.15 ms / 1.09 MB |
+| Reparent validation | 29.3 ms / 13.48 MB | 4.15 ms / 1.12 MB |
+
+Reparent timing compares the former full-list/map construction with a rejected
+self-move through the actual metadata validation path; it excludes successful
+mutation, history hydration, and journal writes. Child reads still return all
+100 matching histories. These are warm store reads, not end-to-end UI timings.
+
+```sh
+go test ./internal/store -run '^$' -bench '^BenchmarkItemIndex/(legacy-children|sql-children|legacy-backlog|summary-backlog|legacy-reparent-validation|summary-reparent-validation)$' -benchtime=1s -count=3
+```
+
+The remaining unfiltered full-list consumers are explicit collection APIs
+(including the web UI's full-state response) and error fallback paths. Normal
+TUI listing, search, scheduling, ordering, and relationship metadata do not
+require decoding every conversation. Hash verification and changed-file
+parsing remain proportional to authoritative file size.

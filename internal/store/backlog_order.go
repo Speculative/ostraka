@@ -18,7 +18,7 @@ const backlogOrderFilename = "BACKLOG_ORDER"
 // the order the old activity-based view would have shown, but the file is not
 // created until a lifecycle change or an explicit move needs to persist it.
 func (s *Store) BacklogOrder() ([]string, error) {
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{})
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func (s *Store) MoveBacklogRoot(id string, delta int) (models.Item, error) {
 		return models.Item{}, errNotRootBacklog(item.ID)
 	}
 
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{})
 	if err != nil {
 		return models.Item{}, err
 	}
@@ -100,7 +100,7 @@ func (s *Store) MoveBacklogRoot(id string, delta int) (models.Item, error) {
 // Requiring a full permutation prevents a stale TUI preview from dropping a
 // root that entered backlog while the preview was open.
 func (s *Store) SetBacklogOrder(ids []string) error {
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{})
 	if err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ func (e *backlogOrderError) Error() string {
 // the feature, existing roots are seeded from their old activity order and
 // the newly parked root is appended after them.
 func (s *Store) addBacklogRoot(id string) error {
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{})
 	if err != nil {
 		return err
 	}
@@ -301,6 +301,9 @@ func backlogFamilyActivity(rootID string, items []models.Item) time.Time {
 			continue
 		}
 		activity := item.Created
+		if item.Projection != nil {
+			activity = item.Projection.LastActivity
+		}
 		if len(item.Turns) > 0 {
 			activity = item.Turns[len(item.Turns)-1].Timestamp
 		}

@@ -30,7 +30,7 @@ func (s *Store) ReparentItemBy(itemID, newRootID string, flattenChildren bool, a
 	if strings.TrimSpace(newRootID) == "" {
 		return models.Item{}, fmt.Errorf("new root ID must not be blank")
 	}
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{})
 	if err != nil {
 		return models.Item{}, err
 	}
@@ -113,6 +113,33 @@ func (s *Store) ReparentItemBy(itemID, newRootID string, flattenChildren bool, a
 		}
 		return children[i].ID < children[j].ID
 	})
+	// Hydrate only items that will be rewritten, under the item mutation lock.
+	// Metadata projections are used solely for validation and ordering above.
+	hydrate := func(metadata models.Item) (models.Item, error) {
+		path, err := s.pathForID(metadata.ID)
+		if err != nil {
+			return models.Item{}, err
+		}
+		full, err := ParseItem(path)
+		if err != nil {
+			return models.Item{}, err
+		}
+		full.Group = metadata.Group
+		full.Backlinks = metadata.Backlinks
+		return full, nil
+	}
+	item, err = hydrate(item)
+	if err != nil {
+		return models.Item{}, err
+	}
+	byID[item.ID] = item
+	for i := range children {
+		children[i], err = hydrate(children[i])
+		if err != nil {
+			return models.Item{}, err
+		}
+	}
+
 	itemBefore := item
 
 	type change struct {

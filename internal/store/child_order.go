@@ -26,7 +26,7 @@ func (s *Store) ChildOrdersFor(items []models.Item) (map[string][]string, error)
 // caller previewed; comparing it with the current order prevents a stale TUI
 // from overwriting another ordering change or dropping a new sibling.
 func (s *Store) SetChildOrder(parentID string, expected, ids []string) error {
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{})
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func (s *Store) appendChildOrderIfPresent(parentID string, ids ...string) error 
 	if err != nil || !exists || len(saved[parentID]) == 0 {
 		return err
 	}
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{})
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/base32"
 	"fmt"
 	"github.com/Speculative/ostraka/internal/debuglog"
@@ -161,6 +162,18 @@ func (s *Store) ListItems(opts ListOpts) ([]models.Item, error) {
 }
 
 func (s *Store) listOnce(opts ListOpts) (items []models.Item, unstable bool, err error) {
+	if opts != (ListOpts{}) {
+		unstable, err = s.readQueryIndex(func(db *sql.DB) error {
+			where, args := itemWhere(opts)
+			var queryErr error
+			items, queryErr = queryConversations(db, where, args...)
+			return queryErr
+		})
+		if err == nil {
+			return items, unstable, nil
+		}
+	}
+
 	records, unstable, err := s.indexedSnapshot(false)
 	if err != nil {
 		return nil, false, err
@@ -789,7 +802,7 @@ func (s *Store) SetStatusBy(id string, status models.Status, actor models.Actor)
 		return models.Item{}, err
 	}
 	if models.TerminalStatuses[status] && item.Parent == "" {
-		children, err := s.ListItems(ListOpts{})
+		children, err := s.listMetadataItems(ListOpts{Parent: &item.ID})
 		if err != nil {
 			return models.Item{}, err
 		}
@@ -879,7 +892,7 @@ func (s *Store) DeleteItemBy(id string, actor models.Actor) error {
 	if deleted.Mode == models.AgentModeGoal {
 		return fmt.Errorf("end goal mode for item %s before deleting it", id)
 	}
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.listMetadataItems(ListOpts{Parent: &id})
 	if err != nil {
 		return err
 	}

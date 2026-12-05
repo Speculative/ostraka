@@ -241,7 +241,7 @@ func (s *Store) recoverGoalChildTurns(owner models.Item, activities []models.Act
 			seen[turnKey{a.ChildID, a.Timestamp.UTC(), a.Actor}] = true
 		}
 	}
-	items, err := s.ListItems(ListOpts{})
+	items, err := s.ListItems(ListOpts{Parent: &owner.ID})
 	if err != nil {
 		return nil, err
 	}

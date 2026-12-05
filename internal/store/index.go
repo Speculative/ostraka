@@ -563,3 +563,17 @@ func hashIndexFile(path string, buffer []byte) (string, error) {
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
+
+// listMetadataItems is for ordering and validation only. Its projections must
+// never be written back as complete conversations.
+func (s *Store) listMetadataItems(opts ListOpts) ([]models.Item, error) {
+	summaries, err := s.ListItemSummaries(opts)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]models.Item, 0, len(summaries))
+	for _, summary := range summaries {
+		items = append(items, summary.ListItem())
+	}
+	return items, nil
+}

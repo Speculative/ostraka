@@ -123,43 +123,9 @@ func (s *Store) relatedItems(id string, incoming bool) ([]models.Item, error) {
 			if incoming {
 				predicate = `path IN (SELECT path FROM item_mentions WHERE target=?)`
 			}
-			rows, err := db.Query("SELECT item,search_group FROM items WHERE "+canonicalItems+" AND "+predicate+" ORDER BY path", id)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var data []byte
-				var item models.Item
-				var group sql.NullString
-				if err = rows.Scan(&data, &group); err != nil {
-					rows.Close()
-					return err
-				}
-				if err = json.Unmarshal(data, &item); err != nil {
-					rows.Close()
-					return err
-				}
-				item.Group = group.String
-				result = append(result, item)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			ids := make([]string, 0, len(result))
-			for _, item := range result {
-				ids = append(ids, item.ID)
-			}
-			backlinks, err := queryBacklinks(db, ids)
-			if err != nil {
-				return err
-			}
-			for i := range result {
-				result[i].Backlinks = backlinks[result[i].ID]
-			}
-			sort.Slice(result, func(i, j int) bool { return result[i].Created.Before(result[j].Created) })
-			return nil
+			var err error
+			result, err = queryConversations(db, canonicalItems+" AND "+predicate, id)
+			return err
 		})
 		if err != nil {
 			return nil, err
@@ -168,4 +134,44 @@ func (s *Store) relatedItems(id string, incoming bool) ([]models.Item, error) {
 			return result, nil
 		}
 	}
+}
+
+func queryConversations(db *sql.DB, predicate string, args ...any) (result []models.Item, err error) {
+	rows, err := db.Query("SELECT item,search_group FROM items WHERE "+predicate+" ORDER BY path", args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var data []byte
+		var item models.Item
+		var group sql.NullString
+		if err = rows.Scan(&data, &group); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err = json.Unmarshal(data, &item); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		item.Group = group.String
+		result = append(result, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(result))
+	for _, item := range result {
+		ids = append(ids, item.ID)
+	}
+	backlinks, err := queryBacklinks(db, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range result {
+		result[i].Backlinks = backlinks[result[i].ID]
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Created.Before(result[j].Created) })
+	return result, nil
 }

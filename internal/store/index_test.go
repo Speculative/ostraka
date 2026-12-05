@@ -262,7 +262,7 @@ func BenchmarkItemIndex(b *testing.B) {
 	if _, err := s.ListItems(ListOpts{}); err != nil {
 		b.Fatal(err)
 	}
-	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries", "full-text-search", "indexed-search", "indexed-selected", "sql-search-only", "legacy-goal-summaries", "sql-goal-summaries", "legacy-mentioned", "sql-mentioned"} {
+	for _, mode := range []string{"parse-files", "indexed-full", "indexed-summaries", "full-text-search", "indexed-search", "indexed-selected", "sql-search-only", "legacy-goal-summaries", "sql-goal-summaries", "legacy-mentioned", "sql-mentioned", "legacy-children", "sql-children", "legacy-backlog", "summary-backlog", "legacy-reparent-validation", "summary-reparent-validation"} {
 		b.Run(mode, func(b *testing.B) {
 			b.ReportAllocs()
 			var queryDB *sql.DB
@@ -279,6 +279,55 @@ func BenchmarkItemIndex(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				switch mode {
+				case "legacy-reparent-validation":
+					all, err := s.ListItems(ListOpts{})
+					if err != nil {
+						b.Fatal(err)
+					}
+					byID := map[string]models.Item{}
+					for _, item := range all {
+						byID[item.ID] = item
+					}
+					if byID[base.ID].ID == "" {
+						b.Fatal("missing root")
+					}
+				case "summary-reparent-validation":
+					if _, err := s.ReparentItem(base.ID, base.ID, false); err == nil {
+						b.Fatal("self move allowed")
+					}
+
+				case "legacy-children":
+					all, err := s.ListItems(ListOpts{})
+					if err != nil {
+						b.Fatal(err)
+					}
+					count := 0
+					for _, item := range all {
+						if item.Parent == base.ID {
+							count++
+						}
+					}
+					if count != 100 {
+						b.Fatal(count)
+					}
+				case "sql-children":
+					items, err := s.ListItems(ListOpts{Parent: &base.ID})
+					if err != nil || len(items) != 100 {
+						b.Fatalf("children %d %v", len(items), err)
+					}
+				case "legacy-backlog":
+					all, err := s.ListItems(ListOpts{})
+					if err != nil {
+						b.Fatal(err)
+					}
+					if _, err = s.BacklogOrderFor(all); err != nil {
+						b.Fatal(err)
+					}
+				case "summary-backlog":
+					if _, err := s.BacklogOrder(); err != nil {
+						b.Fatal(err)
+					}
+
 				case "legacy-mentioned":
 					item, err := s.GetItem(base.ID + "-0s")
 					if err != nil {
