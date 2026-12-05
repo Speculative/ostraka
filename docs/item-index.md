@@ -184,6 +184,8 @@ These are warm read-path measurements, not cold process-startup guarantees.
 Filtered summary reads apply channel/status/group/parent/mode predicates in
 SQL before decoding summaries. Goal polling queries only goal-mode rows;
 active-root child scheduling queries the parent's pending-agent children.
+The supervisor also queries pending-agent rows at startup and periodically
+to recover saved dispatch requests without a notification.
 An indexed mention table supplies backlinks from the whole canonical
 collection, even when the mentioning item is outside the filter.
 Schema version 4 rebuilds this table from the same hashed source bytes.

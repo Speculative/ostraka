@@ -982,3 +982,95 @@ func TestInterruptItemTargetsOnlySelectedTurn(t *testing.T) {
 		t.Fatal("other turn was interrupted")
 	}
 }
+
+func TestSchedulerRecoversSavedPendingWork(t *testing.T) {
+	h := &goalHarness{calls: make(chan goalCall, 2)}
+	s, st := newStoreBackedSupervisor(t, h)
+	before, err := st.CreateItem(models.ChannelInbox, "saved before startup", "body", models.TypeThread, models.StatusPendingAgent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Saturated notifications cannot lose work already saved to the store.
+	for len(s.queue) < cap(s.queue) {
+		s.wakeScheduler()
+	}
+	s.Enqueue(before.ID)
+	s.Start()
+	defer s.Shutdown()
+	first := nextGoalCall(t, h)
+	if first.id != before.ID {
+		t.Fatalf("dispatch = %s, want %s", first.id, before.ID)
+	}
+	close(first.release)
+
+	// A separate process can persist the request without any supervisor wake.
+	after, err := st.CreateItem(models.ChannelInbox, "saved without notification", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetStatus(after.ID, models.StatusPendingAgent); err != nil {
+		t.Fatal(err)
+	}
+	second := nextGoalCall(t, h)
+	if second.id != after.ID {
+		t.Fatalf("dispatch = %s, want %s", second.id, after.ID)
+	}
+	close(second.release)
+}
+
+func TestFailedGoalChildWaitsForExplicitRetry(t *testing.T) {
+	failure := &fakeHarness{err: errors.New("provider unavailable")}
+	s, st := newStoreBackedSupervisor(t, failure)
+	owner, err := st.CreateItem(models.ChannelInbox, "goal", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner = armGoal(t, st, owner)
+	child, err := st.CreateSubthread(owner.ID, "child", "body", models.TypeThread, models.StatusPendingAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dispatch(enqueueMsg{itemID: child.ID})
+	held, err := st.GetItem(child.ID)
+	if err != nil || held.Status != models.StatusPendingAgent || !held.DispatchHeld {
+		t.Fatalf("failed child status = %s, held = %v, err = %v", held.Status, held.DispatchHeld, err)
+	}
+
+	h := &goalHarness{calls: make(chan goalCall, 2)}
+	s.harness = h
+	s.Start()
+	defer s.Shutdown()
+	parent := nextGoalCall(t, h)
+	if parent.id != owner.ID {
+		t.Fatalf("failed child stole next goal slot: %s", parent.id)
+	}
+	if _, err := st.SetStatus(child.ID, models.StatusPendingAgent); err != nil {
+		t.Fatal(err)
+	}
+	close(parent.release)
+	retry := nextGoalCall(t, h)
+	if retry.id != child.ID {
+		t.Fatalf("retry = %s, want %s", retry.id, child.ID)
+	}
+	if _, err := st.EndGoal(owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(retry.release)
+}
+
+func TestShutdownLeavesUnansweredGoalDispatchReadyForRestart(t *testing.T) {
+	h := &goalHarness{calls: make(chan goalCall, 1)}
+	s, st := newStoreBackedSupervisor(t, h)
+	owner, err := st.CreateItem(models.ChannelInbox, "goal", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner = armGoal(t, st, owner)
+	s.Start()
+	_ = nextGoalCall(t, h)
+	s.Shutdown()
+	item, err := st.GetItem(owner.ID)
+	if err != nil || item.Goal == nil || item.Goal.Paused || item.Status != models.StatusPendingAgent || item.DispatchHeld {
+		t.Fatalf("goal after shutdown = %+v, err = %v", item, err)
+	}
+}

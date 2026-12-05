@@ -285,37 +285,42 @@ func (s *Supervisor) goalPaused() bool {
 	return err == nil && found && goal.Goal != nil && goal.Goal.Paused
 }
 
-func (s *Supervisor) persistGoalPause(paused bool) {
-	if s.store != nil {
-		if err := s.store.SetGoalPaused(paused); err != nil {
-			s.logger.Printf("cannot persist goal pause: %v", err)
-		}
-	}
-}
-
 // ToggleDispatchPause pauses or resumes new dispatches and returns the new
-// state. A small control message wakes the scheduler if it is waiting for work;
-// if the queue is full, its existing messages will wake the same loop.
+// state. A pause belongs to the active goal, or to the process if no goal
+// is running.
 func (s *Supervisor) ToggleDispatchPause() bool {
 	s.pauseMu.Lock()
-	s.dispatchPaused = !(s.dispatchPaused || s.goalPaused())
-	s.persistGoalPause(s.dispatchPaused)
-	paused := s.dispatchPaused
-	s.pauseMu.Unlock()
-	select {
-	case s.queue <- enqueueMsg{control: true}:
-	default:
+	defer s.pauseMu.Unlock()
+	if s.store != nil {
+		goal, found, err := s.store.GoalMetadata()
+		if err == nil && found && goal.Goal != nil {
+			paused := !(s.dispatchPaused || goal.Goal.Paused)
+			if err := s.store.SetGoalPaused(goal.ID, goal.Goal.StartedAt, paused); err != nil {
+				s.logger.Printf("cannot persist goal pause: %v", err)
+				return s.dispatchPaused || goal.Goal.Paused
+			}
+			s.dispatchPaused = false
+			s.wakeScheduler()
+			return paused
+		}
 	}
-	return paused
+	s.dispatchPaused = !s.dispatchPaused
+	s.wakeScheduler()
+	return s.dispatchPaused
 }
 
-// pauseDispatches holds automatic goal retries on interruption or a provider
-// failure. The existing P control resumes the queue after recovery.
-func (s *Supervisor) pauseDispatches() {
+// pauseGoal holds automatic retries for the interrupted or failed goal.
+// Ending that generation releases its pause with the rest of the goal state.
+func (s *Supervisor) pauseGoal(goal models.Item) {
 	s.pauseMu.Lock()
-	s.dispatchPaused = true
-	s.persistGoalPause(true)
-	s.pauseMu.Unlock()
+	defer s.pauseMu.Unlock()
+	if err := s.store.SetGoalPaused(goal.ID, goal.Goal.StartedAt, true); err != nil {
+		s.logger.Printf("cannot persist goal pause: %v", err)
+	}
+	s.wakeScheduler()
+}
+
+func (s *Supervisor) wakeScheduler() {
 	select {
 	case s.queue <- enqueueMsg{control: true}:
 	default:
@@ -376,7 +381,7 @@ func (s *Supervisor) interruptTurns(itemID string) error {
 	}
 	if s.store != nil {
 		if goal, found, _ := s.store.GoalMetadata(); found && goal.Goal != nil {
-			s.pauseDispatches()
+			s.pauseGoal(goal)
 		}
 	}
 	for _, turn := range turns {
@@ -592,7 +597,7 @@ func (s *Supervisor) recoverStaleDispatches() {
 		// Back to pending-agent rather than pending-user: the turn that
 		// triggered the dispatch was never answered, so the item is still
 		// owed a reply and should be redispatchable.
-		if _, err := s.store.SetStatus(item.ID, models.StatusPendingAgent); err != nil {
+		if err := s.store.FinishDispatch(item.ID, models.StatusPendingAgent, false); err != nil {
 			s.logger.Printf("item %s: cannot clear interrupted dispatch marker: %v", item.ID, err)
 			continue
 		}
@@ -607,10 +612,8 @@ func (s *Supervisor) Start() {
 	go s.run()
 }
 
-// Enqueue requests a harness dispatch for itemID. Non-blocking: buffers into
-// the internal queue and returns immediately. If the queue is full, the
-// request is dropped and logged rather than blocking the caller (the TUI
-// event loop).
+// Enqueue wakes the scheduler for an already-saved request. With a store,
+// polling also recovers pending requests if this notification is dropped.
 func (s *Supervisor) Enqueue(itemID string) {
 	if s.store != nil {
 		s.enqueuePending(itemID)
@@ -674,10 +677,7 @@ func (s *Supervisor) enqueueActivity(itemID string) {
 // launching duplicate runs.
 func (s *Supervisor) EnqueuePendingActivityRoots() {
 	defer debuglog.Span("supervisor.scan")()
-	select {
-	case s.queue <- enqueueMsg{control: true}:
-	default:
-	}
+	s.wakeScheduler()
 	if s.store == nil {
 		return
 	}
@@ -687,7 +687,7 @@ func (s *Supervisor) EnqueuePendingActivityRoots() {
 		return
 	}
 	for _, root := range items {
-		if root.Parent != "" || root.Status == models.StatusBacklog || models.TerminalStatuses[root.Status] || root.Status == models.StatusProposed {
+		if root.Parent != "" || root.DispatchHeld || root.Status == models.StatusBacklog || models.TerminalStatuses[root.Status] || root.Status == models.StatusProposed {
 			continue
 		}
 		activities, err := s.store.PendingActivities(root.ID)
@@ -781,7 +781,7 @@ func (s *Supervisor) enqueueNewUserTurns(items []store.ItemSummary) {
 			// start and queues a follow-up when it unwinds.
 			continue
 		}
-		if item.Status != models.StatusPendingAgent {
+		if item.Status != models.StatusPendingAgent || item.DispatchHeld {
 			if _, err := s.store.SetStatusBy(item.ID, models.StatusPendingAgent, models.ActorAgent); err != nil {
 				s.logger.Printf("cannot queue item %s after user turn: %v", item.ID, err)
 				continue
@@ -799,8 +799,9 @@ func (s *Supervisor) run() {
 	activeChats := 0
 	codeActive := false
 	var pending []enqueueMsg
-	// A goal is durable; polling recovers continuations even without fsnotify
-	// (including when the supervisor restarts with a pending-user goal).
+	rescanPending := true
+	// Poll the store for durable requests even without a watcher notification.
+	// A goal can also continue from pending-user.
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -839,6 +840,7 @@ func (s *Supervisor) run() {
 		}
 
 		started := false
+		s.pauseMu.Lock()
 		var goal models.Item
 		var goalActive bool
 		var goalErr error
@@ -847,14 +849,14 @@ func (s *Supervisor) run() {
 			goal, found, goalErr = s.store.GoalMetadata()
 			goalActive = found && goal.Goal != nil
 		}
-		if goalActive && !goal.Goal.Paused && !s.DispatchPauseSnapshot() {
+		if goalActive && !goal.Goal.Paused && !s.dispatchPaused {
 			// Children are single-turn delegates. Queue them before the parent's
 			// next continuation so serialized code work can actually make progress.
 			if goal.Parent == "" {
 				status := models.StatusPendingAgent
 				items, _ := s.store.ListItemSummaries(store.ListOpts{Parent: &goal.ID, Status: &status})
 				for _, child := range items {
-					if child.Parent != goal.ID || child.Status != models.StatusPendingAgent || activeItems[child.ID] {
+					if child.Parent != goal.ID || child.Status != models.StatusPendingAgent || child.DispatchHeld || activeItems[child.ID] {
 						continue
 					}
 					queued := false
@@ -870,7 +872,25 @@ func (s *Supervisor) run() {
 				}
 			}
 		}
-		if goalActive && !activeItems[goal.ID] && !goal.Goal.Paused && !s.DispatchPauseSnapshot() {
+		if rescanPending && s.store != nil {
+			rescanPending = false
+			status := models.StatusPendingAgent
+			items, err := s.store.ListItemSummaries(store.ListOpts{Status: &status})
+			if err != nil {
+				s.logger.Printf("cannot recover pending dispatches: %v", err)
+			}
+			queued := make(map[string]bool, len(pending))
+			for _, msg := range pending {
+				queued[msg.itemID] = true
+			}
+			for _, item := range items {
+				if item.Status != status || item.DispatchHeld || activeItems[item.ID] || queued[item.ID] || (goalActive && item.ID == goal.ID) {
+					continue
+				}
+				pending = append(pending, enqueueMsg{itemID: item.ID})
+			}
+		}
+		if goalActive && !activeItems[goal.ID] && store.GoalDispatchReady(goal) && !s.dispatchPaused {
 			queued := false
 			for _, msg := range pending {
 				if msg.itemID == goal.ID {
@@ -879,14 +899,9 @@ func (s *Supervisor) run() {
 				}
 			}
 			if !queued {
-				if ready, err := s.store.PrepareGoalDispatch(goal.ID, goal.Goal.StartedAt); err != nil {
-					s.logger.Printf("cannot queue goal %s: %v", goal.ID, err)
-				} else if ready {
-					pending = append(pending, enqueueMsg{itemID: goal.ID, mode: models.AgentModeGoal, goalStartedAt: goal.Goal.StartedAt})
-				}
+				pending = append(pending, enqueueMsg{itemID: goal.ID, mode: models.AgentModeGoal, goalStartedAt: goal.Goal.StartedAt})
 			}
 		}
-		s.pauseMu.Lock()
 		if !s.dispatchPaused && !(goalActive && goal.Goal.Paused) && goalErr == nil {
 			for i, msg := range pending {
 				if !msg.goalStartedAt.IsZero() && (!goalActive || goal.ID != msg.itemID || !goal.Goal.StartedAt.Equal(msg.goalStartedAt)) {
@@ -894,22 +909,32 @@ func (s *Supervisor) run() {
 					started = true // discard the stale continuation, then re-evaluate
 					break
 				}
-				// Re-read mode at admission: it may have changed while queued.
-				msg.mode = s.modeForItem(msg.itemID)
+				// An active turn can still publish a pending status on unwind.
+				if activeItems[msg.itemID] {
+					continue
+				}
+				// Re-read lifecycle and mode because they can change while queued.
 				if s.store != nil {
 					item, err := s.store.GetItem(msg.itemID)
-					if err == nil {
-						if item.Mode == models.AgentModeGoal && item.Goal == nil {
-							continue
-						}
-						if goalActive && !store.GoalAllows(goal, item) {
-							continue
-						}
+					if err != nil ||
+						(msg.goalStartedAt.IsZero() && (item.Status != models.StatusPendingAgent || item.DispatchHeld)) ||
+						(!msg.goalStartedAt.IsZero() && !store.GoalDispatchReady(item)) {
+						pending = append(pending[:i], pending[i+1:]...)
+						started = true
+						break
 					}
+					if item.Mode == models.AgentModeGoal && item.Goal == nil {
+						continue
+					}
+					if goalActive && !store.GoalAllows(goal, item) {
+						continue
+					}
+					msg.mode = item.Mode
 				}
+
 				// Do not run two sessions for one item at once. Chat work can proceed
 				// while code is active; code work only waits for another code dispatch.
-				if activeItems[msg.itemID] || (msg.mode != models.AgentModeChat && codeActive) {
+				if msg.mode != models.AgentModeChat && codeActive {
 					continue
 				}
 				pending = append(pending[:i], pending[i+1:]...)
@@ -927,7 +952,7 @@ func (s *Supervisor) run() {
 		case <-ctx.Done():
 			continue
 		case <-ticker.C:
-			continue
+			rescanPending = true
 		case result := <-finished:
 			finish(result)
 		case msg, ok := <-s.queue:
@@ -949,8 +974,13 @@ func (s *Supervisor) run() {
 			}
 			msg.mode = s.modeForItem(msg.itemID)
 			duplicate := false
-			for _, queued := range pending {
+			for i, queued := range pending {
 				if s.store != nil && queued.itemID == msg.itemID {
+					// An explicit request must survive cancellation of a queued
+					// automatic goal continuation. It reads current state at admission.
+					if msg.goalStartedAt.IsZero() && !queued.goalStartedAt.IsZero() {
+						pending[i] = msg
+					}
 					duplicate = true
 					break
 				}
@@ -996,18 +1026,11 @@ func (s *Supervisor) markAcknowledgedGoal(itemID string, startedAt time.Time) bo
 	return admitted
 }
 
-// revertAcknowledged clears the in-progress marker if it is still set. It is a
-// no-op when the agent already replied, since that advanced the status itself.
-func (s *Supervisor) revertAcknowledged(itemID string, to models.Status) {
-	if s.store == nil {
-		return
-	}
-	item, err := s.store.GetItem(itemID)
-	if err != nil || item.Status != models.StatusAgentAcknowledged {
-		return
-	}
-	if _, err := s.store.SetStatus(itemID, to); err != nil {
-		s.logger.Printf("item %s: cannot clear acknowledged marker: %v", itemID, err)
+func (s *Supervisor) finishDispatch(itemID string, status models.Status, held bool) {
+	if s.store != nil {
+		if err := s.store.FinishDispatch(itemID, status, held); err != nil {
+			s.logger.Printf("item %s: cannot clear acknowledged marker: %v", itemID, err)
+		}
 	}
 }
 
@@ -1060,14 +1083,8 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 
 	if !s.markAcknowledgedGoal(msg.itemID, msg.goalStartedAt) {
 		s.logger.Printf("item %s: skipping dispatch; status or goal admission changed", msg.itemID)
-		// If a goal activated after scheduler selection, preserve the user's
-		// unrelated queued request until it can be admitted. A cancelled goal
-		// continuation must never become an ordinary code dispatch.
-		if s.store != nil && msg.goalStartedAt.IsZero() {
-			if item, err := s.store.GetItem(msg.itemID); err == nil && item.Status == models.StatusPendingAgent {
-				s.enqueuePending(msg.itemID)
-			}
-		}
+		// Ordinary pending work will be rediscovered from the store once
+		// it can be admitted. A stale continuation leaves no saved request.
 		return
 	}
 	runStarted = true
@@ -1177,7 +1194,9 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 			s.logger.Printf("item %s: cannot record resolved model: %v", msg.itemID, e)
 		}
 	}
-	interrupted := s.interruptRequested(active) || turnCtx.Err() != nil
+	userInterrupted := s.interruptRequested(active)
+	shuttingDown := s.runContext().Err() != nil
+	interrupted := userInterrupted || turnCtx.Err() != nil
 	if interrupted && err == nil {
 		// A provider may acknowledge an interrupt with a normal-looking
 		// completion envelope. The user's stop request still means this run did
@@ -1196,11 +1215,8 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		s.setTurnInfo(msg.itemID, TurnInfo{Model: model, Context: result.Context})
 	}
 	if err != nil {
-		if executionMode == models.AgentModeGoal && s.store != nil && dispatchItem.Goal != nil {
-			// A failure from an ended/replaced goal must not pause its successor.
-			if goal, found, _ := s.store.GoalMetadata(); found && goal.ID == msg.itemID && goal.Goal != nil && goal.Goal.StartedAt.Equal(dispatchItem.Goal.StartedAt) {
-				s.pauseDispatches()
-			}
+		if !interrupted && executionMode == models.AgentModeGoal && s.store != nil && dispatchItem.Goal != nil {
+			s.pauseGoal(dispatchItem)
 		}
 		if interrupted {
 			partialStatus = "interrupted"
@@ -1227,10 +1243,10 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		// and an authentication failure need user action; other operational
 		// failures remain work owed by the agent and can be retried.
 		nextStatus := models.StatusPendingAgent
-		if interrupted || authenticationFailure {
+		if userInterrupted || (!shuttingDown && interrupted) || authenticationFailure {
 			nextStatus = models.StatusPendingUser
 		}
-		s.revertAcknowledged(msg.itemID, nextStatus)
+		s.finishDispatch(msg.itemID, nextStatus, !interrupted && !authenticationFailure)
 		// A turn cut short still happened: the provider has a session holding
 		// whatever the agent did before it was stopped. Persisting the id is
 		// what stops the resume cursor rewinding past that work — the id is
@@ -1260,9 +1276,9 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		}
 	}
 	if len(activities) > 0 && !postedAgentTurn {
-		s.revertAcknowledged(msg.itemID, models.StatusPendingAgent)
+		s.finishDispatch(msg.itemID, models.StatusPendingAgent, true)
 	} else {
-		s.revertAcknowledged(msg.itemID, models.StatusPendingUser)
+		s.finishDispatch(msg.itemID, models.StatusPendingUser, false)
 	}
 	s.persistSession(msg.itemID, sf, result.SessionID, beforeTurns)
 	s.logger.Printf("item %s: dispatch complete (session=%s is_error=%v duration_ms=%d cost_usd=%.4f num_turns=%d model=%s context_used=%d context_window=%d)",
@@ -1298,7 +1314,7 @@ func (s *Supervisor) queueUserFollowup(itemID string, beforeTurns int) {
 	}
 	s.turnCounts[itemID] = len(item.Turns)
 	s.turnMu.Unlock()
-	if item.Status != models.StatusPendingAgent {
+	if item.Status != models.StatusPendingAgent || item.DispatchHeld {
 		if _, err := s.store.SetStatusBy(itemID, models.StatusPendingAgent, models.ActorAgent); err != nil {
 			s.logger.Printf("cannot queue follow-up for item %s: %v", itemID, err)
 			return

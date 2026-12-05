@@ -61,8 +61,8 @@ func TestGoalCapturesInitiatingTurnAndEndsByOwnerID(t *testing.T) {
 	if _, err := s.EndGoal(item.ID); err != nil {
 		t.Fatal(err)
 	}
-	if ready, err := s.PrepareGoalDispatch(item.ID, oldGoal); err != nil || ready {
-		t.Fatalf("cancelled goal queued = %v, %v", ready, err)
+	if ready, err := s.AcknowledgeDispatch(item.ID, oldGoal); err != nil || ready {
+		t.Fatalf("cancelled goal admitted = %v, %v", ready, err)
 	}
 	if _, err := s.SetMode(item.ID, models.AgentModeGoal); err != nil {
 		t.Fatal(err)
@@ -70,11 +70,18 @@ func TestGoalCapturesInitiatingTurnAndEndsByOwnerID(t *testing.T) {
 	if _, err := s.AddTurn(item.ID, models.ActorUser, "New goal"); err != nil {
 		t.Fatal(err)
 	}
-	if ready, err := s.PrepareGoalDispatch(item.ID, oldGoal); err != nil || ready {
-		t.Fatalf("old generation queued = %v, %v", ready, err)
-	}
 	if ok, err := s.AcknowledgeDispatch(item.ID, oldGoal); err != nil || ok {
 		t.Fatalf("old generation admitted = %v, %v", ok, err)
+	}
+	if err := s.SetGoalPaused(item.ID, oldGoal, true); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.GetItem(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Goal == nil || current.Goal.Paused {
+		t.Fatal("old generation paused its replacement")
 	}
 }
 

@@ -759,8 +759,8 @@
       toolbar.append(
         button("Stop", () => action("interrupt", { id: i.ID }), "danger"),
       );
-    if (!["agent-acknowledged", "pending-agent", "archived"].includes(i.Status))
-      if (["backlog", "proposed"].includes(i.Status) || data.error)
+    if (i.DispatchHeld || !["agent-acknowledged", "pending-agent", "archived"].includes(i.Status))
+      if (i.DispatchHeld || ["backlog", "proposed"].includes(i.Status) || data.error)
         toolbar.append(
           button(
             i.Status === "proposed"

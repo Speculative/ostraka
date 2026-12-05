@@ -237,14 +237,16 @@ type Item struct {
 	Projection *ItemProjection `json:"-"`
 
 	DispatchAcknowledgedAt time.Time
-	ID                     string
-	Channel                Channel
-	Type                   ItemType
-	Status                 Status
-	Goal                   *Goal
-	Mode                   AgentMode
-	Created                time.Time
-	Parent                 string // empty if none
+	// DispatchHeld keeps an unsuccessful request pending until it is retried.
+	DispatchHeld bool
+	ID           string
+	Channel      Channel
+	Type         ItemType
+	Status       Status
+	Goal         *Goal
+	Mode         AgentMode
+	Created      time.Time
+	Parent       string // empty if none
 	// Group is an optional planning classification. Roots persist it in
 	// frontmatter; stores populate it on children from their root.
 	Group string

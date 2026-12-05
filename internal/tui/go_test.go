@@ -58,3 +58,37 @@ func TestGoIgnoresUnavailableItems(t *testing.T) {
 		})
 	}
 }
+
+func TestGoRetriesHeldDispatch(t *testing.T) {
+	st, err := store.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := st.CreateItem(models.ChannelInbox, "retry", "body", models.TypeThread, models.StatusAgentAcknowledged, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishDispatch(item.ID, models.StatusPendingAgent, true); err != nil {
+		t.Fatal(err)
+	}
+	item, err = st.GetItem(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := &fakeSupervisor{}
+	m := newModel(st, nil, sup)
+	m.items = []models.Item{item}
+	m.allItems = []models.Item{item}
+	next, cmd := m.handleNavKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'G'}})
+	if cmd == nil {
+		t.Fatal("Go did not schedule a retry")
+	}
+	saved := cmd().(statusSavedMsg)
+	if saved.err != nil || saved.item.DispatchHeld || saved.item.Status != models.StatusPendingAgent {
+		t.Fatalf("retry write: status=%s held=%v err=%v", saved.item.Status, saved.item.DispatchHeld, saved.err)
+	}
+	_, _ = next.(model).Update(saved)
+	if len(sup.enqueued) != 1 || sup.enqueued[0] != item.ID {
+		t.Fatalf("retry notifications = %v", sup.enqueued)
+	}
+}

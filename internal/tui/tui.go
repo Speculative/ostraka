@@ -1489,7 +1489,7 @@ func (m model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		item := m.items[m.selected]
-		if !dispatchable(item.Status) || item.Status == models.StatusPendingAgent || item.Status == models.StatusAgentAcknowledged {
+		if !dispatchable(item.Status) || (item.Status == models.StatusPendingAgent && !item.DispatchHeld) || item.Status == models.StatusAgentAcknowledged {
 			return m, nil
 		}
 		optimistic := item

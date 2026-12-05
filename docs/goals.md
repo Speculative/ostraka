@@ -89,7 +89,8 @@ view does nothing. Interrupting a running item during an active goal pauses
 new dispatches, preventing immediate relaunch. When no turns are running,
 Ctrl+C quits.
 A goal provider failure also pauses dispatches to avoid an error loop; inspect
-the existing warning, recover, then resume with `P`. Pauses during an active goal are saved with the goal and survive restart.
+the existing warning, recover, then resume with `P`. Pauses during an active
+goal are saved with the goal, survive restart, and clear when that goal ends.
 Resume with `P`; no new user turn or restatement of the goal is required.
 Later user turns preserve the initiating goal text. Pauses without an active
 goal remain process-local. An unpaused durable goal resumes when Ostraka next

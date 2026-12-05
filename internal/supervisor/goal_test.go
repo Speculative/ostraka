@@ -387,11 +387,9 @@ func TestGoalActivationAtAdmissionPreservesUnrelatedQueuedRequest(t *testing.T) 
 	if len(h.calls) != 0 {
 		t.Fatal("unrelated work was admitted after activation")
 	}
-	s.queueMu.Lock()
-	preserved := s.pendingQueued[other.ID]
-	s.queueMu.Unlock()
-	if !preserved {
-		t.Fatal("goal admission lost queued work")
+	saved, err := st.GetItem(other.ID)
+	if err != nil || saved.Status != models.StatusPendingAgent || saved.DispatchHeld {
+		t.Fatalf("goal admission lost saved request: %+v, %v", saved, err)
 	}
 }
 
@@ -633,7 +631,7 @@ func TestGoalPauseSurvivesSupervisorRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner = armGoal(t, st, owner)
-	s.pauseDispatches()
+	s.pauseGoal(owner)
 	// A new supervisor has no process-local pause state.
 	restarted := &Supervisor{store: st, queue: make(chan enqueueMsg, 1)}
 	if !restarted.DispatchesPaused() {
@@ -659,4 +657,83 @@ func TestGoalPauseSurvivesSupervisorRestart(t *testing.T) {
 	if current.Goal.Paused || current.Goal.Prompt != owner.Goal.Prompt || !current.Goal.StartedAt.Equal(owner.Goal.StartedAt) {
 		t.Fatal("resume changed initiating goal")
 	}
+}
+
+// A user request can be coalesced with an automatic continuation while a
+// child occupies the code slot. Ending the goal must retain that request.
+func TestExplicitRequestSurvivesQueuedGoalCancellation(t *testing.T) {
+	h := &goalHarness{calls: make(chan goalCall, 8)}
+	s, st := newStoreBackedSupervisor(t, h)
+	owner, err := st.CreateItem(models.ChannelInbox, "goal", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner = armGoal(t, st, owner)
+	child, err := st.CreateSubthread(owner.ID, "child", "body", models.TypeThread, models.StatusPendingAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer s.Shutdown()
+	running := nextGoalCall(t, h)
+	if running.id != child.ID {
+		t.Fatalf("first dispatch = %s, want child", running.id)
+	}
+	// The scheduler queues the parent before launching the child.
+	s.ToggleDispatchPause()
+	if _, err := st.AddTurn(owner.ID, models.ActorUser, "Reply after leaving goal mode."); err != nil {
+		t.Fatal(err)
+	}
+	s.Enqueue(owner.ID)
+	deadline := time.Now().Add(3 * time.Second)
+	for len(s.queue) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("scheduler did not consume request")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := st.SetMode(owner.ID, models.AgentModeChat); err != nil {
+		t.Fatal(err)
+	}
+	if s.DispatchesPaused() {
+		t.Fatal("ending goal retained its scheduling pause")
+	}
+	chat := nextGoalCall(t, h)
+	if chat.id != owner.ID || !strings.Contains(chat.prompt, "Execution mode: CHAT (read-only).") || !strings.Contains(chat.prompt, "Reply after leaving goal mode.") {
+		t.Fatalf("chat request lost: %+v", chat)
+	}
+	close(chat.release)
+	close(running.release)
+}
+
+// A continuation queued behind a child never publishes an ordinary request.
+func TestGoalCancellationLeavesIdleOwnerUnqueued(t *testing.T) {
+	h := &goalHarness{calls: make(chan goalCall, 8)}
+	s, st := newStoreBackedSupervisor(t, h)
+	owner, err := st.CreateItem(models.ChannelInbox, "goal", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner = armGoal(t, st, owner)
+	if _, err := st.AddTurn(owner.ID, models.ActorAgent, "First goal turn complete."); err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.CreateSubthread(owner.ID, "child", "body", models.TypeThread, models.StatusPendingAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer s.Shutdown()
+	running := nextGoalCall(t, h)
+	if running.id != child.ID {
+		t.Fatalf("first dispatch = %s, want child", running.id)
+	}
+	ended, err := st.EndGoal(owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended.Status != models.StatusPendingUser {
+		t.Fatalf("cancelled continuation left status %s", ended.Status)
+	}
+	close(running.release)
 }

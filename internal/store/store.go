@@ -817,6 +817,7 @@ func (s *Store) SetStatusBy(id string, status models.Status, actor models.Actor)
 	}
 	oldStatus := item.Status
 	item.Status = status
+	item.DispatchHeld = false
 	newPath := s.itemPath(item)
 	if err := WriteItem(item, newPath); err != nil {
 		return models.Item{}, err

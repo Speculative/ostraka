@@ -64,27 +64,11 @@ func GoalAllows(goal, item models.Item) bool {
 	return goal.ID == item.ID || (goal.Parent == "" && item.Parent == goal.ID)
 }
 
-// PrepareGoalDispatch queues an automatic continuation only if this exact
-// goal generation still owns the item. Cancellation/rearming can race the
-// scheduler's snapshot, so the check and status write share the item lock.
-func (s *Store) PrepareGoalDispatch(itemID string, startedAt time.Time) (bool, error) {
-	unlock, err := s.lockItems()
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
-	item, err := s.GetItem(itemID)
-	if err != nil {
-		return false, err
-	}
-	if item.Mode != models.AgentModeGoal || item.Goal == nil || !item.Goal.StartedAt.Equal(startedAt) || item.Status == models.StatusAgentAcknowledged {
-		return false, nil
-	}
-	if models.TerminalStatuses[item.Status] || item.Status == models.StatusBacklog || item.Status == models.StatusProposed {
-		return false, nil
-	}
-	item.Status = models.StatusPendingAgent
-	return true, WriteItem(item, s.itemPath(item))
+// GoalDispatchReady checks whether an automatic continuation can be queued.
+func GoalDispatchReady(item models.Item) bool {
+	return item.Mode == models.AgentModeGoal && item.Goal != nil && !item.Goal.Paused &&
+		item.Status != models.StatusAgentAcknowledged && item.Status != models.StatusBacklog &&
+		item.Status != models.StatusProposed && !models.TerminalStatuses[item.Status]
 }
 
 // AcknowledgeDispatch rechecks both the normal status admission and the goal
@@ -99,41 +83,64 @@ func (s *Store) AcknowledgeDispatch(itemID string, expectedGoal time.Time) (bool
 	if err != nil {
 		return false, err
 	}
-	if item.Status != models.StatusPendingAgent || (item.Mode == models.AgentModeGoal && item.Goal == nil) {
-		return false, nil
-	}
-	if !expectedGoal.IsZero() && (item.Mode != models.AgentModeGoal || item.Goal == nil || !item.Goal.StartedAt.Equal(expectedGoal)) {
+	if expectedGoal.IsZero() {
+		if item.Status != models.StatusPendingAgent || item.DispatchHeld || (item.Mode == models.AgentModeGoal && item.Goal == nil) {
+			return false, nil
+		}
+	} else if !GoalDispatchReady(item) || !item.Goal.StartedAt.Equal(expectedGoal) {
 		return false, nil
 	}
 	goal, found, err := s.GoalItem()
 	if err != nil {
 		return false, err
 	}
-	if found && goal.Goal != nil && !GoalAllows(goal, item) {
+	if found && goal.Goal != nil && (goal.Goal.Paused || !GoalAllows(goal, item)) {
 		return false, nil
 	}
 	item.DispatchAcknowledgedAt = time.Now().UTC()
 	item.Status = models.StatusAgentAcknowledged
+	item.DispatchHeld = false
 	return true, WriteItem(item, s.itemPath(item))
 }
 
 // SetGoalPaused preserves the initiating prompt and generation while stopping
 // automatic scheduling across supervisor restarts.
-func (s *Store) SetGoalPaused(paused bool) error {
+func (s *Store) SetGoalPaused(itemID string, startedAt time.Time, paused bool) error {
 	unlock, err := s.lockItems()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	goal, found, err := s.GoalItem()
+	goal, err := s.GetItem(itemID)
 	if err != nil {
 		return err
 	}
-	if !found || goal.Goal == nil {
+	if goal.Mode != models.AgentModeGoal || goal.Goal == nil || !goal.Goal.StartedAt.Equal(startedAt) {
 		return nil
 	}
 	goal.Goal.Paused = paused
 	return WriteItem(goal, s.itemPath(goal))
+}
+
+// FinishDispatch settles an unanswered dispatch while preserving a status
+// changed by the user or by an agent reply during the run.
+func (s *Store) FinishDispatch(itemID string, status models.Status, held bool) error {
+	unlock, err := s.lockItems()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	item, err := s.GetItem(itemID)
+	if err != nil {
+		return err
+	}
+	if item.Status != models.StatusAgentAcknowledged {
+		return nil
+	}
+	item.Status = status
+	item.DispatchHeld = held
+	item.DispatchAcknowledgedAt = time.Time{}
+	return WriteItem(item, s.itemPath(item))
 }
 
 // ClearDispatchAcknowledgment discards timing for a dispatch that has ended.
