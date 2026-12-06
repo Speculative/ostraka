@@ -178,7 +178,11 @@ func (m model) handleVimEdit(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 			}
 			text := strings.Repeat(m.vim.register, n)
 			at := p
-			if m.vim.linewise {
+			linewise := m.vim.linewise && m.mode != modeTitle
+			if m.mode == modeTitle {
+				text = strings.ReplaceAll(text, "\n", " ")
+			}
+			if linewise {
 				start, end := vimLine(r, p)
 				at = start
 				if key == "p" {
@@ -195,7 +199,7 @@ func (m model) handleVimEdit(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 			}
 			m.input.SetValue(string(r[:at]) + text + string(r[at:]))
 			cursor := at + len([]rune(text)) - 1
-			if m.vim.linewise {
+			if linewise {
 				cursor = at
 				if strings.HasPrefix(text, "\n") {
 					cursor++

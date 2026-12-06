@@ -1128,9 +1128,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case modeGroup:
 				return m.handleGroupKey(msg)
 			case modeTitle:
-				var cmd tea.Cmd
-				m.title, cmd = m.title.Update(msg)
-				return m.scheduleDraftCheckpoint(cmd)
+				return m.handleTitleKey(msg)
 			}
 			return m, nil
 		}
@@ -2305,6 +2303,7 @@ func (m model) beginNewDraft(parent string) (tea.Model, tea.Cmd) {
 	m.draftItemID = ""
 	m.closeMentionPicker()
 	m.mode = modeTitle
+	m.resetVimEditor()
 	m.title.Reset()
 	m.title.Width = m.titleWidth()
 	m.input.Reset()
@@ -2367,6 +2366,7 @@ func (m *model) restoreNewItemDraft() bool {
 func (m model) activateNewItemDraft() (tea.Model, tea.Cmd) {
 	m.view = channelView(m.draftChannel)
 	m.draftSelected = true
+	m.resetVimEditor()
 	if m.draftBodyStarted {
 		m.mode = modeCompose
 		m.title.Blur()
@@ -2406,7 +2406,7 @@ func sessionProviderIndex(provider supervisor.Provider) int {
 // openComposer focuses the turn textarea for the selected item.
 func (m model) openComposer() (tea.Model, tea.Cmd) {
 	m.mode = modeCompose
-	m.vim = vimEditor{register: m.vim.register, linewise: m.vim.linewise}
+	m.resetVimEditor()
 	m.closeMentionPicker()
 	m.draftItemID = m.selectedID()
 	m.draftSavedContent = ""
@@ -2518,6 +2518,7 @@ func (m model) beginRelatedDraft() (tea.Model, tea.Cmd) {
 	m.draftItemID = ""
 	m.closeMentionPicker()
 	m.mode = modeTitle
+	m.resetVimEditor()
 	m.title.Reset()
 	m.title.Width = m.titleWidth()
 	m.input.Reset()
@@ -2545,6 +2546,10 @@ func statusIndex(s models.Status) int {
 func (m model) handleTitleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
+		if !m.vim.normal || m.vim.visual {
+			next, cmd, _ := m.handleVimTitleKey(msg)
+			return next, cmd
+		}
 		if m.newItemDraftBlank() {
 			m.clearNewItemDraft()
 			m = m.cancelDraft()
@@ -2568,9 +2573,12 @@ func (m model) handleTitleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		got.checkpointNewItemDraft()
 		return got, cmd
 	}
-	var cmd tea.Cmd
-	m.title, cmd = m.title.Update(msg)
-	return m.scheduleDraftCheckpoint(cmd)
+	next, cmd, handled := m.handleVimTitleKey(msg)
+	if handled {
+		return next, cmd
+	}
+	next.title, cmd = next.title.Update(msg)
+	return next.scheduleDraftCheckpoint(cmd)
 }
 
 // commitDraft writes the pending item from the title and the body just typed.
@@ -2645,7 +2653,7 @@ func (m model) closeNewItemDraft() model {
 }
 
 func (m model) restoreRelatedComposer(createdID string) model {
-	m.vim = vimEditor{register: m.vim.register, linewise: m.vim.linewise}
+	m.resetVimEditor()
 	m.draft = false
 	m.draftSelected = false
 	m.draftBodyStarted = false
@@ -3014,10 +3022,10 @@ func (m model) chooseMention() (tea.Model, tea.Cmd) {
 
 func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	vimBefore := m.vimSnapshot()
-	if m.vimTurnEditor() && !m.vim.normal && m.vim.insertBefore == nil {
+	if m.vimTextareaEditor() && !m.vim.normal && m.vim.insertBefore == nil {
 		m.vim.insertBefore = &vimBefore
 	}
-	if m.vimTurnEditor() && !m.vim.normal && m.vim.insertBase == nil {
+	if m.vimTextareaEditor() && !m.vim.normal && m.vim.insertBase == nil {
 		m.vim.insertBase = &vimBefore
 	}
 	if m.reviewComposer.active {
@@ -3082,7 +3090,7 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m = m.recalcLayout()
 		return m, nil
 	}
-	if m.vimTurnEditor() {
+	if m.vimTextareaEditor() {
 		next, cmd, handled := m.handleVimKey(msg)
 		if handled {
 			return next, cmd
@@ -3252,7 +3260,7 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	m.refreshMentionPicker()
-	if m.vimTurnEditor() && m.vim.normal {
+	if m.vimTextareaEditor() && m.vim.normal {
 		if msg.Paste {
 			m.vimRemember(vimBefore)
 			if !m.vim.replaying && m.input.Value() != vimBefore.text {
@@ -3727,7 +3735,7 @@ func shortcutHelpContent(width int) string {
 			{"Tab", "Complete the highlighted group suggestion."},
 			{"Enter", "Apply the group text as entered, or insert a highlighted mention match."},
 			{"Enter", "Move from a new item's title to its body."},
-			{"Esc", "In turn insert mode, enter normal mode; dismiss an open mention picker first. In normal mode, retain the draft and leave the editor. In visual mode, cancel the selection."},
+			{"Esc", "In insert mode, enter normal mode; dismiss an open mention picker first. In normal mode, retain the draft and leave the editor. In visual mode, cancel the selection."},
 			{"Ctrl+C", "Discard the current turn draft or unfinished new item."},
 			{"Ctrl+←/→, Alt+←/→", "Move by word in text editors."},
 			{"Ctrl+W, Alt+Backspace", "Delete the previous word in text editors."},
@@ -3735,7 +3743,7 @@ func shortcutHelpContent(width int) string {
 			{"k / s / x", "On a proposed item, keep for later, start now, or reject."},
 			{"g / G, Home / End", "In copy view, jump to the top or bottom; f, Esc, or q returns."},
 		}},
-		{title: "Turn editor (Vim)", rows: []shortcutHelpRow{
+		{title: "Vim editing", rows: []shortcutHelpRow{
 			{"i/a/I/A/o/O", "Enter insert mode at/beyond the cursor, at line start/end, or on a new line below/above."},
 			{"h/j/k/l, arrows", "Move by character or logical line; gj/gk move through wrapped rows."},
 			{"w/b/e, W/B/E", "Move by word or whitespace-delimited word; 0/^/$ select line start/first nonblank/end."},
@@ -4371,7 +4379,7 @@ func (m model) renderFooter() string {
 		} else {
 			text = "ctrl+s submit  shift+tab mode  ctrl+n related item  esc cancel  pgup/pgdn scroll"
 		}
-		if m.vimTurnEditor() {
+		if m.vimTextareaEditor() {
 			if m.vim.normal {
 				text = "NORMAL  i/a insert  h/j/k/l move  ctrl+s submit  shift+tab mode  esc keep draft  pgup/pgdn scroll"
 				if m.vim.visual {
@@ -4395,14 +4403,18 @@ func (m model) renderFooter() string {
 			}
 		}
 		if m.editingNewItemDraft() {
-			text = "ctrl+s create item  esc keep draft  ctrl+c discard"
+			action := "ctrl+s create item  ctrl+c discard"
+			if m.mentionPicker.open {
+				action = "↑/↓ select  enter/tab insert  esc close picker"
+			}
+			text = m.newItemEditorFooter(action)
 		} else if m.selected < len(m.items) && !dispatchable(m.items[m.selected].Status) {
 			// Silent submit is the surprising case, so name it rather than
 			// leaving the reader to discover the agent never woke up.
 			text = "ctrl+s save (no dispatch — backlog)  shift+tab mode  ctrl+n related item  esc cancel  pgup/pgdn scroll"
 		}
 	case modeTitle:
-		text = "enter next (body)  esc keep draft  ctrl+c discard"
+		text = m.newItemEditorFooter("enter next (body)  ctrl+c discard")
 	case modeStatus:
 		text = "j/k select  enter apply  esc cancel"
 	case modeSession:

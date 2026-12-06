@@ -13,7 +13,7 @@ import (
 // underline for insert mode instead of writing terminal cursor controls that
 // would interfere with the renderer's own screen positioning.
 func (m model) turnTextareaView() string {
-	if !m.vimTurnEditor() {
+	if !m.vimTextareaEditor() {
 		return m.input.View()
 	}
 	if m.vim.normal {

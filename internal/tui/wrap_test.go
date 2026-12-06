@@ -435,6 +435,16 @@ func TestNewItemBodyDraftEscapePersistsAndCtrlCClears(t *testing.T) {
 	m.input.SetValue("unfinished\nbody")
 	next, _ = m.handleInputKey(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(model)
+	if m.mode != modeCompose || !m.vim.normal || !m.input.Focused() {
+		t.Fatal("first Escape must keep the body editor focused in normal mode")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = next.(model)
+	if got := m.input.Value(); got != "unfinished\nbod" {
+		t.Fatalf("body after normal-mode x = %q", got)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(model)
 	if m.mode != modeNav || !m.draft || !m.draftSelected {
 		t.Fatalf("state after escape = mode %v, draft %v, selected %v; want selected draft in navigation", m.mode, m.draft, m.draftSelected)
 	}
@@ -446,7 +456,7 @@ func TestNewItemBodyDraftEscapePersistsAndCtrlCClears(t *testing.T) {
 	if !restarted.draft || restarted.mode != modeNav || restarted.draftSelected {
 		t.Fatalf("restored state = draft %v, selected %v, mode %v; want unselected navigation draft", restarted.draft, restarted.draftSelected, restarted.mode)
 	}
-	if restarted.title.Value() != "unfinished root" || restarted.input.Value() != "unfinished\nbody" {
+	if restarted.title.Value() != "unfinished root" || restarted.input.Value() != "unfinished\nbod" {
 		t.Fatalf("restored title/body = %q/%q", restarted.title.Value(), restarted.input.Value())
 	}
 	next, _ = restarted.activateNewItemDraft()
@@ -461,6 +471,48 @@ func TestNewItemBodyDraftEscapePersistsAndCtrlCClears(t *testing.T) {
 	}
 }
 
+func TestNewItemTitleVimEditing(t *testing.T) {
+	s, err := store.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _ := newModel(s, nil, nil).beginNewDraft("")
+	m := next.(model)
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune("draft")},
+		{Type: tea.KeyEsc},
+		{Type: tea.KeyRunes, Runes: []rune("x")},
+		{Type: tea.KeyRunes, Runes: []rune("u")},
+		{Type: tea.KeyRunes, Runes: []rune("A")},
+		{Type: tea.KeyRunes, Runes: []rune(" title")},
+		{Type: tea.KeyEsc},
+		{Type: tea.KeyRunes, Runes: []rune(".")},
+	} {
+		next, _ = m.Update(key)
+		m = next.(model)
+	}
+	if got := m.title.Value(); got != "draft title title" || !m.vim.normal {
+		t.Fatalf("title after Vim edits = %q, normal mode = %v", got, m.vim.normal)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(model)
+	if saved, err := s.LoadNewItemDraft(); err != nil || saved.Title != "draft title title" || m.mode != modeNav {
+		t.Fatalf("saved title = %q, mode = %v, err = %v", saved.Title, m.mode, err)
+	}
+	next, _ = m.activateNewItemDraft()
+	m = next.(model)
+	if m.mode != modeTitle || m.vim.normal {
+		t.Fatal("resumed title must open in insert mode")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(model)
+	if m.mode != modeCompose || m.vim.normal || m.title.Value() != "draft title title" {
+		t.Fatal("Enter from a normal-mode title must open the body in insert mode")
+	}
+}
+
 func TestEscapeDiscardsCompletelyBlankNewItem(t *testing.T) {
 	s, err := store.NewStore(t.TempDir())
 	if err != nil {
@@ -472,6 +524,11 @@ func TestEscapeDiscardsCompletelyBlankNewItem(t *testing.T) {
 	m.title.SetValue("   ")
 
 	next, _ = m.handleTitleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(model)
+	if !m.draft || m.mode != modeTitle || !m.vim.normal || !m.title.Focused() {
+		t.Fatal("first Escape must keep the title editor focused in normal mode")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(model)
 	if m.draft || m.mode != modeNav {
 		t.Fatalf("blank draft after escape = present %v, mode %v; want discarded in navigation", m.draft, m.mode)

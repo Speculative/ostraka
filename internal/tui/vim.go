@@ -6,7 +6,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// vimEditor is local to the turn composer, independent of application focus
+// vimEditor is local to the active editor, independent of application focus
 // and the item's execution mode. Its zero value starts in insert mode.
 type vimEditor struct {
 	normal        bool
@@ -35,8 +35,12 @@ type vimEditor struct {
 	replaying     bool
 }
 
-func (m model) vimTurnEditor() bool {
-	return m.mode == modeCompose && !m.editingProject && !m.editingNewItemDraft() && !m.reviewComposer.active
+func (m *model) resetVimEditor() {
+	m.vim = vimEditor{register: m.vim.register, linewise: m.vim.linewise}
+}
+
+func (m model) vimTextareaEditor() bool {
+	return m.mode == modeCompose && !m.editingProject && !m.reviewComposer.active
 }
 
 func (m model) handleVimMovement(msg tea.KeyMsg) (model, tea.Cmd, bool) {
@@ -108,6 +112,10 @@ func (m model) handleVimMovement(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 			m.vim.pending = key
 			return m, nil, true
 		case "i", "a", "I", "A", "o", "O":
+			if m.mode == modeTitle && (key == "o" || key == "O") {
+				m.vim.clearPending()
+				return m, nil, true
+			}
 			start, end := vimLine(r, p)
 			switch key {
 			case "a":
@@ -131,8 +139,10 @@ func (m model) handleVimMovement(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 			m.vim.normal = false
 			m.vim.clearPending()
 			setTextareaCursorOffset(&m.input, p)
-			m = m.recalcLayout()
-			m.refreshMentionPicker()
+			if m.mode != modeTitle {
+				m = m.recalcLayout()
+				m.refreshMentionPicker()
+			}
 			if key == "o" || key == "O" {
 				next, cmd := m.scheduleDraftCheckpoint(nil)
 				return next.(model), cmd, true

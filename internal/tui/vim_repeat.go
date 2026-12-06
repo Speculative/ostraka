@@ -145,7 +145,7 @@ func (m model) vimRepeatChange() (model, tea.Cmd, bool) {
 	m.vim.replaying = true
 	var cmds []tea.Cmd
 	for _, key := range keys {
-		next, cmd := m.handleInputKey(key)
+		next, cmd := m.replayVimKey(key)
 		m = next.(model)
 		cmds = append(cmds, cmd)
 	}
@@ -154,11 +154,19 @@ func (m model) vimRepeatChange() (model, tea.Cmd, bool) {
 		// Repeat inserts the completed literal text directly. A picker opened
 		// at the insertion point must not consume its synthetic escape.
 		m.closeMentionPicker()
-		next, cmd := m.handleInputKey(tea.KeyMsg{Type: tea.KeyEsc})
+		next, cmd := m.replayVimKey(tea.KeyMsg{Type: tea.KeyEsc})
 		m = next.(model)
 		cmds = append(cmds, cmd)
 	}
 	m.vim.replaying = false
 	m.closeMentionPicker()
 	return m, tea.Batch(cmds...), true
+}
+
+func (m model) replayVimKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.mode == modeTitle {
+		next, cmd, _ := m.handleVimTitleBufferKey(key)
+		return next, cmd
+	}
+	return m.handleInputKey(key)
 }

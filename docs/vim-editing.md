@@ -1,10 +1,11 @@
 # Turn editor
 
-The main turn editor always uses Vim-style modal editing. It opens in insert
-mode. Settings support is deferred; project document editors, new-item forms,
-and review composers retain their existing editing behavior.
+The turn editor and the new-item title and body editors use Vim-style modal
+editing. Each editor opens in insert mode. New-item titles are single-line.
+Enter advances from the title to the body in either mode. Ctrl+S creates the
+item from the body editor, and Ctrl+C discards the new-item draft.
 
-The footer identifies INSERT, NORMAL, VISUAL, or VISUAL LINE. Normal mode uses
+The footer identifies INSERT, NORMAL, VISUAL, or VISUAL LINE. In the turn and body editors, normal mode uses
 a blinking block cursor. Insert mode uses a blinking underline cursor, keeping
 the character beneath it visible. These are drawn cursors: the current Bubble
 Tea renderer hides the hardware cursor and does not expose a vertical bar.
