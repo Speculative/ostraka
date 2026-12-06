@@ -901,7 +901,7 @@
         .map((event) => [event.t.Timestamp, event]),
     );
     (data.activities || []).forEach((a) =>
-      events.push({ time: a.timestamp, type: "activity", a }),
+      events.push({ time: data.activity_times?.[a.id] || a.timestamp, type: "activity", a }),
     );
     (data.partials || []).forEach((p) => {
       const reply = agentTurns.get(p.turn_timestamp);
@@ -922,7 +922,15 @@
         el("pre", "trace", partial.content),
       );
     };
-    events.sort((a, b) => new Date(a.time) - new Date(b.time));
+    // Date comparisons truncate to milliseconds. Keep the remaining digits
+    // so two events that occurred within the same millisecond stay in order.
+    const submillisecond = (time) => Number((time.match(/\.(\d+)/)?.[1] || "").padEnd(9, "0").slice(3, 9));
+    const isSessionStart = (event) => event.a?.type === "agent.session_started";
+    events.sort((a, b) =>
+      new Date(a.time) - new Date(b.time) ||
+      submillisecond(a.time) - submillisecond(b.time) ||
+      Number(isSessionStart(b)) - Number(isSessionStart(a)),
+    );
     events.forEach((event) => {
       if (event.type === "turn") {
         const card = message(

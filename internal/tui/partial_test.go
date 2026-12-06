@@ -101,13 +101,16 @@ func TestInterruptedActivityRendersAsAnActivityLine(t *testing.T) {
 	}
 }
 
-func TestSessionStartedActivityRendersInConversation(t *testing.T) {
+func TestSessionStartedActivityPrecedesFirstReply(t *testing.T) {
 	s, err := store.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := s.CreateItem(models.ChannelInbox, "session", "body", models.TypeThread, models.StatusActive, "")
+	item, err := s.CreateItem(models.ChannelInbox, "session", "body", models.TypeThread, models.StatusPendingAgent, "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AdmitDispatch(item.ID, models.AgentModeCode, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.AddActivity(item.ID, models.Activity{
@@ -121,6 +124,13 @@ func TestSessionStartedActivityRendersInConversation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.AddTurn(item.ID, models.ActorUser, "User follow-up during the dispatch"); err != nil {
+		t.Fatal(err)
+	}
+	item, err = s.AddTurn(item.ID, models.ActorAgent, "First agent reply")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	m := newModel(s, nil, nil)
 	m.items = []models.Item{item}
@@ -129,8 +139,11 @@ func TestSessionStartedActivityRendersInConversation(t *testing.T) {
 	m.conv.Height = 20
 	m.updateConv()
 	view := ansi.Strip(m.conv.View())
-	if !strings.Contains(view, "activity  ·  new codex gpt-5.6-luna xhigh session started") {
-		t.Fatalf("conversation omitted session-start activity: %q", view)
+	start := strings.Index(view, "activity  ·  new codex gpt-5.6-luna xhigh session started")
+	reply := strings.Index(view, "First agent reply")
+	followUp := strings.Index(view, "User follow-up during the dispatch")
+	if start < 0 || reply <= start || followUp <= reply {
+		t.Fatalf("expected session start, reply, then follow-up in conversation: %q", view)
 	}
 }
 

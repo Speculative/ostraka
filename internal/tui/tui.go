@@ -5823,7 +5823,8 @@ type conversationEvent struct {
 
 // conversationEvents merges turns and lifecycle activities into one stable
 // timeline. Replies sort by acknowledgment when known so messages received
-// during a dispatch appear after its reply. Activities retain their event time.
+// during a dispatch appear after its reply. Session starts share that position
+// and come first when the timestamps match.
 func conversationEvents(item models.Item, activities []models.Activity) []conversationEvent {
 	return conversationEventsWithPartials(item, activities, nil)
 }
@@ -5840,7 +5841,7 @@ func conversationEventsWithPartials(item models.Item, activities []models.Activi
 	for _, activity := range activities {
 		events = append(events, conversationEvent{
 			kind:     conversationActivity,
-			time:     activity.Timestamp,
+			time:     store.ActivityConversationTime(activity, item.Turns),
 			activity: activity,
 		})
 	}
@@ -5855,6 +5856,10 @@ func conversationEventsWithPartials(item models.Item, activities []models.Activi
 		})
 	}
 	sort.SliceStable(events, func(i, j int) bool {
+		if events[i].time.Equal(events[j].time) {
+			return events[i].activity.Type == store.ActivityAgentSessionStarted &&
+				events[j].activity.Type != store.ActivityAgentSessionStarted
+		}
 		return events[i].time.Before(events[j].time)
 	})
 	return events

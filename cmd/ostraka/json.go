@@ -42,8 +42,9 @@ func itemLinks(ids []string, titles map[string]string) []map[string]any {
 }
 
 type jsonConversationEvent struct {
-	timestamp time.Time
-	entry     map[string]any
+	timestamp    time.Time
+	entry        map[string]any
+	sessionStart bool
 }
 
 func partialTraceJSON(trace models.PartialTrace) map[string]any {
@@ -106,14 +107,18 @@ func itemToJSONWithConversation(item models.Item, activities []models.Activity, 
 			return nil, fmt.Errorf("unknown turn actor %q", turn.Actor)
 		}
 		turnEntries[i] = entry
-		events = append(events, jsonConversationEvent{turn.ConversationTime(), entry})
+		events = append(events, jsonConversationEvent{timestamp: turn.ConversationTime(), entry: entry})
 	}
 	for _, activity := range activities {
 		entry := map[string]any{
 			"timestamp": activity.Timestamp.Format(time.RFC3339Nano),
 			"activity":  activityJSON(activity),
 		}
-		events = append(events, jsonConversationEvent{activity.Timestamp, entry})
+		events = append(events, jsonConversationEvent{
+			timestamp:    store.ActivityConversationTime(activity, item.Turns),
+			entry:        entry,
+			sessionStart: activity.Type == store.ActivityAgentSessionStarted,
+		})
 	}
 	for _, trace := range partials {
 		if trace.TurnTimestamp.IsZero() {
@@ -121,7 +126,7 @@ func itemToJSONWithConversation(item models.Item, activities []models.Activity, 
 				"timestamp":     trace.Timestamp.Format(time.RFC3339Nano),
 				"partial_trace": partialTraceJSON(trace),
 			}
-			events = append(events, jsonConversationEvent{trace.Timestamp, entry})
+			events = append(events, jsonConversationEvent{timestamp: trace.Timestamp, entry: entry})
 			continue
 		}
 		matched := false
@@ -140,7 +145,12 @@ func itemToJSONWithConversation(item models.Item, activities []models.Activity, 
 			return nil, fmt.Errorf("partial trace %s links to missing agent turn %s", trace.ID, trace.TurnTimestamp.Format(time.RFC3339Nano))
 		}
 	}
-	sort.SliceStable(events, func(i, j int) bool { return events[i].timestamp.Before(events[j].timestamp) })
+	sort.SliceStable(events, func(i, j int) bool {
+		if events[i].timestamp.Equal(events[j].timestamp) {
+			return events[i].sessionStart && !events[j].sessionStart
+		}
+		return events[i].timestamp.Before(events[j].timestamp)
+	})
 	conversation := make([]map[string]any, len(events))
 	for i, event := range events {
 		conversation[i] = event.entry

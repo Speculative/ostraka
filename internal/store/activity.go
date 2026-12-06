@@ -53,6 +53,20 @@ func (s *Store) ListActivities(rootID string) ([]models.Activity, error) {
 	return activities, nil
 }
 
+// ActivityConversationTime anchors a session start to the same dispatch
+// acknowledgment as its reply. The journal keeps the actual event time.
+func ActivityConversationTime(activity models.Activity, turns []models.Turn) time.Time {
+	if activity.Type == ActivityAgentSessionStarted {
+		for _, turn := range turns {
+			if turn.Actor == models.ActorAgent && !turn.AcknowledgedAt.IsZero() &&
+				!activity.Timestamp.Before(turn.AcknowledgedAt) && !activity.Timestamp.After(turn.Timestamp) {
+				return turn.AcknowledgedAt
+			}
+		}
+	}
+	return activity.Timestamp
+}
+
 // PendingActivities returns unhandled user activity and child turns belonging
 // to the current root goal. Reading does not consume notifications: failed or
 // reply-less dispatches must leave them available for retry.

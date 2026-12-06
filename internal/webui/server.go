@@ -217,7 +217,13 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	if s.Supervisor != nil {
 		dispatchError, _ = s.Supervisor.DispatchError(id)
 	}
-	respond(w, map[string]any{"item": item, "activities": activities, "partials": partials, "live": live, "live_active": active, "dispatch_running": running, "draft": draft, "body_html": markdown(item.Body), "turns_html": turnsHTML, "session": session, "session_warning": sessionWarning, "error": dispatchError}, nil)
+	activityTimes := make(map[string]time.Time)
+	for _, activity := range activities {
+		if at := store.ActivityConversationTime(activity, item.Turns); !at.Equal(activity.Timestamp) {
+			activityTimes[activity.ID] = at
+		}
+	}
+	respond(w, map[string]any{"item": item, "activities": activities, "activity_times": activityTimes, "partials": partials, "live": live, "live_active": active, "dispatch_running": running, "draft": draft, "body_html": markdown(item.Body), "turns_html": turnsHTML, "session": session, "session_warning": sessionWarning, "error": dispatchError}, nil)
 }
 
 // A metadata fingerprint observes atomic replacements and external CLI/TUI
