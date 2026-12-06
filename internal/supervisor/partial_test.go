@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,10 +52,11 @@ func TestNewRetainsOrphanedLiveTraceAsInterrupted(t *testing.T) {
 
 type emittingTraceHarness struct {
 	noModelDiscovery
-	store  *store.Store
-	itemID string
-	post   bool
-	err    error
+	store        *store.Store
+	itemID       string
+	post         bool
+	err          error
+	trailingText string
 }
 
 func (h *emittingTraceHarness) RunTurn(_ context.Context, _ string, _ string, _ string, _ string, onEvent func(string)) (TurnResult, error) {
@@ -65,14 +67,11 @@ func (h *emittingTraceHarness) RunTurn(_ context.Context, _ string, _ string, _ 
 			return TurnResult{}, err
 		}
 	}
-	if h.err != nil {
-		return TurnResult{SessionID: "trace-session"}, h.err
-	}
-	return TurnResult{SessionID: "trace-session"}, nil
+	return TurnResult{SessionID: "trace-session", TrailingText: h.trailingText}, h.err
 }
 
 func TestDispatchRetainsPartialTraceAndLinksPostedTurn(t *testing.T) {
-	h := &emittingTraceHarness{post: true}
+	h := &emittingTraceHarness{post: true, trailingText: "redundant provider reply"}
 	s, st := newStoreBackedSupervisor(t, h)
 	item, err := st.CreateItem(models.ChannelInbox, "trace", "body", models.TypeThread, models.StatusPendingAgent, "")
 	if err != nil {
@@ -93,11 +92,53 @@ func TestDispatchRetainsPartialTraceAndLinksPostedTurn(t *testing.T) {
 	if len(traces) != 1 || traces[0].Status != "completed" || traces[0].Content != "thinking\ntool output" {
 		t.Fatalf("traces = %+v", traces)
 	}
-	if len(updated.Turns) != 1 || !traces[0].TurnTimestamp.Equal(updated.Turns[0].Timestamp) {
+	if len(updated.Turns) != 1 || updated.Turns[0].Content != "answer" || !traces[0].TurnTimestamp.Equal(updated.Turns[0].Timestamp) {
 		t.Fatalf("trace turn timestamp = %v, turns = %+v", traces[0].TurnTimestamp, updated.Turns)
 	}
 	if got := ReadLive(s.root, item.ID); got != "" {
 		t.Fatalf("live log survived dispatch: %q", got)
+	}
+}
+
+func TestDispatchRecoversReplyWithReviewAndLinksTrace(t *testing.T) {
+	h := &emittingTraceHarness{trailingText: "Recovered answer.\n\nSecond paragraph."}
+	s, st := newStoreBackedSupervisor(t, h)
+	item, err := st.CreateItem(models.ChannelInbox, "trace", "body", models.TypeThread, models.StatusPendingAgent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := st.CreateReview(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := st.CreateReviewThread(review.ID, nil, models.ActorUser, "Why did this change?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddReviewReply(review.ID, thread.Number, models.ActorAgent, "Review thread answer."); err != nil {
+		t.Fatal(err)
+	}
+
+	s.dispatch(enqueueMsg{itemID: item.ID})
+
+	updated, err := st.GetItem(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != models.StatusPendingUser || len(updated.Turns) != 1 {
+		t.Fatalf("status = %s, turns = %+v", updated.Status, updated.Turns)
+	}
+	reply := updated.Turns[0]
+	if reply.Actor != models.ActorAgent || !strings.HasPrefix(reply.Content, h.trailingText) ||
+		!strings.Contains(reply.Content, "Review thread answer.") {
+		t.Fatalf("recovered reply = %+v", reply)
+	}
+	traces, err := st.ListPartialTraces(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != 1 || traces[0].Status != "completed" || !traces[0].TurnTimestamp.Equal(reply.Timestamp) {
+		t.Fatalf("traces = %+v, reply timestamp = %v", traces, reply.Timestamp)
 	}
 }
 
@@ -124,7 +165,7 @@ func TestDispatchRetainsStandaloneTraceWhenNoTurnWasPosted(t *testing.T) {
 }
 
 func TestFailedDispatchRetainsStandaloneTraceWhenNoTurnWasPosted(t *testing.T) {
-	h := &emittingTraceHarness{err: context.DeadlineExceeded}
+	h := &emittingTraceHarness{err: context.DeadlineExceeded, trailingText: "unfinished provider reply"}
 	s, st := newStoreBackedSupervisor(t, h)
 	item, err := st.CreateItem(models.ChannelInbox, "trace", "body", models.TypeThread, models.StatusPendingAgent, "")
 	if err != nil {
@@ -198,7 +239,7 @@ func (h *blockingTraceHarness) RunTurn(ctx context.Context, _ string, _ string, 
 		close(h.running)
 	}
 	<-ctx.Done()
-	return TurnResult{SessionID: "interrupted-session"}, ctx.Err()
+	return TurnResult{SessionID: "interrupted-session", TrailingText: "unfinished provider reply"}, nil
 }
 
 func TestInterruptRetainsTraceAndAddsActivity(t *testing.T) {
@@ -234,7 +275,7 @@ func TestInterruptRetainsTraceAndAddsActivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(traces) != 1 || traces[0].Status != "interrupted" {
+	if len(traces) != 1 || traces[0].Status != "interrupted" || !traces[0].TurnTimestamp.IsZero() {
 		t.Fatalf("traces = %+v", traces)
 	}
 	activities, err := st.ListActivities(item.ID)

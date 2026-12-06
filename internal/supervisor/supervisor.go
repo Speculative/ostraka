@@ -1131,10 +1131,13 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	if clearErr := clearDispatchError(s.root, msg.itemID); clearErr != nil {
 		s.logger.Printf("item %s: cannot clear dispatch error after success: %v", msg.itemID, clearErr)
 	}
-	// A successful run whose agent never posted a turn leaves the marker
-	// behind — hand it back rather than showing work that isn't happening.
 	postedAgentTurn := false
 	if s.store != nil {
+		if content := strings.TrimSpace(result.TrailingText); content != "" {
+			if recoverErr := s.store.RecoverAgentTurn(msg.itemID, content, beforeTurns); recoverErr != nil {
+				s.logger.Printf("item %s: cannot recover reply from provider output: %v", msg.itemID, recoverErr)
+			}
+		}
 		if item, readErr := s.store.GetItem(msg.itemID); readErr == nil {
 			for i := beforeTurns; i < len(item.Turns); i++ {
 				if item.Turns[i].Actor == models.ActorAgent {

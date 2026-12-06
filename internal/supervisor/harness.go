@@ -24,6 +24,9 @@ type TurnResult struct {
 	Model      string
 	ResultText string
 	IsError    bool
+	// TrailingText is top-level assistant prose following the last reasoning
+	// or tool activity. Only a successful dispatch may use it as a reply.
+	TrailingText string
 	// IsAuthenticationError is set when the provider reports a structured
 	// authentication failure, such as Codex App Server's unauthorized error.
 	IsAuthenticationError bool
@@ -35,6 +38,17 @@ type TurnResult struct {
 	TotalCostUSD float64
 	NumTurns     int
 	Context      ContextUsage
+}
+
+func (r *TurnResult) appendTrailingText(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if r.TrailingText != "" {
+		r.TrailingText += "\n\n"
+	}
+	r.TrailingText += text
 }
 
 // ContextUsage is the latest provider-authoritative context measurement.
@@ -182,10 +196,11 @@ type claudeModelUsage struct {
 
 // streamEnvelope is the outer shape shared by every stream-json line.
 type streamEnvelope struct {
-	Type      string `json:"type"`
-	Model     string `json:"model"`
-	SessionID string `json:"session_id"`
-	Event     struct {
+	Type            string `json:"type"`
+	Model           string `json:"model"`
+	SessionID       string `json:"session_id"`
+	ParentToolUseID string `json:"parent_tool_use_id"`
+	Event           struct {
 		Type         string       `json:"type"`
 		ContentBlock contentBlock `json:"content_block"`
 	} `json:"event"`
@@ -297,6 +312,7 @@ func (h *claudeHarness) RunTurn(ctx context.Context, prompt, sessionID, model, e
 		SessionID:    raw.SessionID,
 		Model:        telemetry.Model,
 		ResultText:   raw.Result,
+		TrailingText: telemetry.TrailingText,
 		IsError:      raw.IsError,
 		ErrorText:    raw.Result,
 		DurationMs:   raw.DurationMs,
@@ -845,7 +861,13 @@ func parseAppServerEvent(message appServerMessage, result *TurnResult, onEvent f
 				Arguments json.RawMessage `json:"arguments"`
 			} `json:"item"`
 		}
-		if json.Unmarshal(message.Params, &params) != nil || onEvent == nil {
+		if json.Unmarshal(message.Params, &params) != nil {
+			return
+		}
+		if params.Item.Type != "agentMessage" {
+			result.TrailingText = ""
+		}
+		if onEvent == nil {
 			return
 		}
 		switch params.Item.Type {
@@ -868,19 +890,24 @@ func parseAppServerEvent(message appServerMessage, result *TurnResult, onEvent f
 		// Tool calls are reported when item/started arrives, while they are
 		// actually useful as live progress. Re-emitting them here would leave
 		// two identical summaries for every successful call. Agent messages are
-		// complete only at this point and remain both the live narrative and the
-		// turn's final result.
+		// complete only at this point. Keep consecutive messages for reply
+		// recovery while retaining the last message as the provider result.
 		var params struct {
 			Item struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"item"`
 		}
-		if json.Unmarshal(message.Params, &params) != nil || params.Item.Type != "agentMessage" {
+		if json.Unmarshal(message.Params, &params) != nil {
+			return
+		}
+		if params.Item.Type != "agentMessage" {
+			result.TrailingText = ""
 			return
 		}
 		if text := strings.TrimSpace(params.Item.Text); text != "" {
 			result.ResultText = text
+			result.appendTrailingText(text)
 			if onEvent != nil {
 				onEvent(text)
 			}
@@ -907,6 +934,9 @@ func parseAppServerEvent(message appServerMessage, result *TurnResult, onEvent f
 					result.ErrorText = strings.TrimSpace(params.Turn.Error.AdditionalDetails)
 				}
 			}
+		}
+		if params.Turn.Status != "completed" {
+			result.TrailingText = ""
 		}
 	}
 }
@@ -951,6 +981,27 @@ func parseClaudeStreamLine(line string, result *TurnResult, onEvent func(string)
 			}
 			if used := env.Message.Usage.contextTokens(); used > 0 {
 				result.Context.UsedTokens = used
+			}
+		}
+		if env.ParentToolUseID == "" {
+			switch env.Type {
+			case "stream_event":
+				// Streaming block starts can invalidate a candidate before
+				// Claude delivers the corresponding complete assistant block.
+				if env.Event.Type == "content_block_start" && env.Event.ContentBlock.Type != "text" {
+					result.TrailingText = ""
+				}
+			case "assistant":
+				for _, block := range env.Message.Content {
+					if block.Type == "text" {
+						result.appendTrailingText(block.Text)
+					} else {
+						result.TrailingText = ""
+					}
+				}
+			case "user":
+				// Headless Claude sends tool results as user messages.
+				result.TrailingText = ""
 			}
 		}
 	}

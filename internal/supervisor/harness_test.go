@@ -245,6 +245,47 @@ func TestParseAppServerEventTracksUsageStartedToolsAndCompletedMessages(t *testi
 	}
 }
 
+func TestCodexTrailingTextFollowsLastReasoningOrTool(t *testing.T) {
+	var result TurnResult
+	notify := func(method, params string) {
+		parseAppServerEvent(appServerMessage{Method: method, Params: json.RawMessage(params)}, &result, nil)
+	}
+	notify("item/completed", `{"item":{"type":"agentMessage","text":"Checking."}}`)
+	notify("item/started", `{"item":{"type":"reasoning"}}`)
+	if result.TrailingText != "" || result.ResultText != "Checking." {
+		t.Fatalf("result after reasoning starts = %+v", result)
+	}
+	notify("item/completed", `{"item":{"type":"agentMessage","text":"Still checking."}}`)
+	notify("item/completed", `{"item":{"type":"mcpToolCall"}}`)
+	notify("item/completed", `{"item":{"type":"agentMessage","text":"First paragraph."}}`)
+	notify("item/completed", `{"item":{"type":"agentMessage","text":"Second paragraph."}}`)
+	notify("turn/completed", `{"turn":{"status":"completed"}}`)
+	if want := "First paragraph.\n\nSecond paragraph."; result.TrailingText != want {
+		t.Errorf("trailing text = %q, want %q", result.TrailingText, want)
+	}
+}
+
+func TestClaudeTrailingTextFollowsLastReasoningOrTool(t *testing.T) {
+	var result TurnResult
+	parse := func(line string) { parseClaudeStreamLine(line, &result, nil) }
+	parse(`{"type":"assistant","message":{"content":[{"type":"text","text":"Checking."}]}}`)
+	parse(`{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}`)
+	if result.TrailingText != "" {
+		t.Fatalf("trailing text after reasoning starts = %q", result.TrailingText)
+	}
+	parse(`{"type":"assistant","message":{"content":[{"type":"text","text":"Using a tool."},{"type":"tool_use","name":"Read"}]}}`)
+	if result.TrailingText != "" {
+		t.Fatalf("trailing text after tool call = %q", result.TrailingText)
+	}
+	parse(`{"type":"user","message":{"content":[{"type":"tool_result"}]}}`)
+	parse(`{"type":"assistant","message":{"content":[{"type":"text","text":"First paragraph."},{"type":"text","text":"Second paragraph."}]}}`)
+	parse(`{"type":"assistant","parent_tool_use_id":"tool-1","message":{"content":[{"type":"text","text":"Helper output."}]}}`)
+	parse(`{"type":"result","result":"Provider result."}`)
+	if want := "First paragraph.\n\nSecond paragraph."; result.TrailingText != want {
+		t.Errorf("trailing text = %q, want %q", result.TrailingText, want)
+	}
+}
+
 func TestParseAppServerEventShowsStartedCommandBeforeCompletionWithoutDuplicate(t *testing.T) {
 	var result TurnResult
 	var got []string
