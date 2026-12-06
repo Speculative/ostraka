@@ -517,8 +517,8 @@ func (s *Supervisor) harnessFor(provider Provider) Harness {
 }
 
 // New constructs a Supervisor rooted at the given .ostraka directory using
-// the default (Claude Code) harness. It does not start the worker goroutine
-// — call Start for that.
+// the default (Claude Code) harness. It recovers unfinished work and pauses
+// if there is work waiting at startup. Call Start to launch the scheduler.
 func New(root string) *Supervisor {
 	os.MkdirAll(supervisorDir(root), 0755) //nolint:errcheck
 	ctx, cancel := context.WithCancel(context.Background())
@@ -540,7 +540,38 @@ func New(root string) *Supervisor {
 		s.logger.Printf("no store, status will not be marked during dispatch: %v", err)
 	}
 	s.recoverStaleDispatches()
+	s.dispatchPaused = s.hasStartupWork()
 	return s
+}
+
+func (s *Supervisor) hasStartupWork() bool {
+	if s.store == nil {
+		return false
+	}
+	// Recover child wakes before checking the queue so work saved while the
+	// app was closed also waits for Resume.
+	s.queueChildActivity()
+	goal, found, err := s.store.GoalMetadata()
+	if err != nil {
+		s.logger.Printf("cannot check startup goal: %v", err)
+		return true
+	}
+	if found && goal.Goal != nil {
+		// An already paused goal owns its pause and releases it when ended.
+		return !goal.Goal.Paused
+	}
+	status := models.StatusPendingAgent
+	items, err := s.store.ListItemSummaries(store.ListOpts{Status: &status})
+	if err != nil {
+		s.logger.Printf("cannot check startup queue: %v", err)
+		return true
+	}
+	for _, item := range items {
+		if item.Status == status && !item.DispatchHeld && item.Mode != models.AgentModeGoal {
+			return true
+		}
+	}
+	return false
 }
 
 // recoverStaleDispatches clears state left behind by a run that never finished

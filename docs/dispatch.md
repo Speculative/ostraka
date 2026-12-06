@@ -32,6 +32,11 @@ messages sent before the next admission can share one dispatch.
 | Failed or interrupted turn | A provider failure holds its request for retry. Authentication failures return to Pending User. A deliberate Stop returns unanswered work to Pending User unless a newer request is queued. An active goal uses its pause control. |
 | Shutdown or missed notification | Startup and polling rediscover saved requests. Work interrupted by supervisor shutdown remains queued unless it already received an agent reply or changed status. |
 
+If startup recovers queued work or an active goal, the supervisor starts
+paused. Press `P` in the TUI or choose **Resume** in the supervising browser
+to let it dispatch. Idle Active items and requests already held for retry
+do not trigger a startup pause.
+
 User-authored child closures and deletions can wake a live root. Polling also
 detects changes made outside the supervising interface. A newer closure can
 wake a root held after an earlier attempt. Older events remain available on

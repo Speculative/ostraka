@@ -984,10 +984,15 @@ func TestInterruptItemTargetsOnlySelectedTurn(t *testing.T) {
 
 func TestSchedulerRecoversSavedPendingWork(t *testing.T) {
 	h := &goalHarness{calls: make(chan goalCall, 2)}
-	s, st := newStoreBackedSupervisor(t, h)
+	_, st := newStoreBackedSupervisor(t, h)
 	before, err := st.CreateItem(models.ChannelInbox, "saved before startup", "body", models.TypeThread, models.StatusPendingAgent, "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	s := New(st.Root)
+	s.harness = h
+	if !s.DispatchesPaused() {
+		t.Fatal("startup did not pause saved work")
 	}
 	// Saturated notifications cannot lose work already saved to the store.
 	for len(s.queue) < cap(s.queue) {
@@ -996,6 +1001,14 @@ func TestSchedulerRecoversSavedPendingWork(t *testing.T) {
 	s.Enqueue(before.ID)
 	s.Start()
 	defer s.Shutdown()
+	select {
+	case call := <-h.calls:
+		t.Fatalf("dispatch before resume: %s", call.id)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if s.ToggleDispatchPause() {
+		t.Fatal("resume did not clear the startup pause")
+	}
 	first := nextGoalCall(t, h)
 	if first.id != before.ID {
 		t.Fatalf("dispatch = %s, want %s", first.id, before.ID)
@@ -1015,6 +1028,35 @@ func TestSchedulerRecoversSavedPendingWork(t *testing.T) {
 		t.Fatalf("dispatch = %s, want %s", second.id, after.ID)
 	}
 	close(second.release)
+}
+
+func TestStartupPauseForRecoveredWork(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status models.Status
+		goal   bool
+		paused bool
+	}{
+		{name: "idle active item", status: models.StatusActive},
+		{name: "interrupted dispatch", status: models.StatusAgentAcknowledged, paused: true},
+		{name: "active goal", status: models.StatusActive, goal: true, paused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, st := newStoreBackedSupervisor(t, &fakeHarness{})
+			item, err := st.CreateItem(models.ChannelInbox, tc.name, "body", models.TypeThread, tc.status, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.goal {
+				armGoal(t, st, item)
+			}
+			s := New(st.Root)
+			defer s.Shutdown()
+			if got := s.DispatchesPaused(); got != tc.paused {
+				t.Fatalf("startup pause = %v, want %v", got, tc.paused)
+			}
+		})
+	}
 }
 
 func TestFailedGoalChildWaitsForExplicitRetry(t *testing.T) {
