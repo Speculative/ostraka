@@ -261,6 +261,7 @@ func (h *claudeHarness) RunTurn(ctx context.Context, prompt, sessionID, model, e
 	// bufio.Reader rather than Scanner: a single tool_result line can exceed
 	// any fixed token size, and a dropped line would silently lose the result.
 	r := bufio.NewReader(stdout)
+	var stdoutErr error
 	for {
 		line, readErr := r.ReadString('\n')
 		if len(line) > 0 {
@@ -273,12 +274,15 @@ func (h *claudeHarness) RunTurn(ctx context.Context, prompt, sessionID, model, e
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
-				stderr.WriteString("\nstdout read error: " + readErr.Error())
+				stdoutErr = readErr
 			}
 			break
 		}
 	}
 	runErr := cmd.Wait()
+	if stdoutErr != nil {
+		stderr.WriteString("\nstdout read error: " + stdoutErr.Error())
+	}
 
 	if !sawResult {
 		// The telemetry gathered so far still goes back, even though the turn
@@ -391,8 +395,26 @@ type appServerConn struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	reader  *bufio.Reader
-	stderr  *bytes.Buffer
+	stderr  *appServerStderr
 	writeMu sync.Mutex
+}
+
+// os/exec copies stderr concurrently with reads from the RPC stream.
+type appServerStderr struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (s *appServerStderr) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buffer.Write(p)
+}
+
+func (s *appServerStderr) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buffer.String()
 }
 
 func startAppServerConn(ctx context.Context, bin string) (*appServerConn, error) {
@@ -408,7 +430,7 @@ func startAppServerConn(ctx context.Context, bin string) (*appServerConn, error)
 	if err != nil {
 		return nil, fmt.Errorf("codex app-server: stdout pipe: %w", err)
 	}
-	var stderr bytes.Buffer
+	var stderr appServerStderr
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("codex app-server: start: %w", err)

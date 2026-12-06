@@ -445,6 +445,15 @@ func TestAppServerTurnParamsIncludeEffortOnlyWhenProvided(t *testing.T) {
 	}
 }
 
+func TestDefaultClaudeDispatchesOwnTheirInterruptState(t *testing.T) {
+	s := &Supervisor{}
+	first := s.harnessFor(ProviderClaude)
+	second := s.harnessFor(ProviderClaude)
+	if first == second {
+		t.Fatal("concurrent Claude dispatches share a provider process controller")
+	}
+}
+
 func TestClaudeAvailableModelsOffersADefaultAndTheDocumentedAliases(t *testing.T) {
 	// There is no discovery RPC for Claude, so this is a static list — but it
 	// must still include an explicit default and be free of duplicate IDs.

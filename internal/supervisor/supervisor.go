@@ -513,7 +513,10 @@ func (s *Supervisor) harnessFor(provider Provider) Harness {
 	if provider == ProviderCodex {
 		return newCodexHarness()
 	}
-	return s.harness
+	if s.harness != nil {
+		return s.harness
+	}
+	return newClaudeHarness()
 }
 
 // New constructs a Supervisor rooted at the given .ostraka directory using
@@ -523,13 +526,12 @@ func New(root string) *Supervisor {
 	os.MkdirAll(supervisorDir(root), 0755) //nolint:errcheck
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Supervisor{
-		root:    root,
-		harness: newClaudeHarness(),
-		queue:   make(chan enqueueMsg, queueCapacity),
-		logger:  newLogger(root),
-		ctx:     ctx,
-		cancel:  cancel,
-		done:    make(chan struct{}),
+		root:   root,
+		queue:  make(chan enqueueMsg, queueCapacity),
+		logger: newLogger(root),
+		ctx:    ctx,
+		cancel: cancel,
+		done:   make(chan struct{}),
 	}
 	// The store is only used to mark items as being worked on. A failure here
 	// is not fatal: dispatching without the marker is better than not

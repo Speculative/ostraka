@@ -56,6 +56,11 @@ func (m *model) selectedConversation(row models.Item) (models.Item, bool) {
 			return conversationLoadedMsg{id: id, expectedHash: hash, hash: actual, item: item, err: err}
 		})
 	}
+	if m.conversationItem.ID == row.ID {
+		// Keep refreshing the live trace against the last complete revision
+		// while the selected conversation's newer revision loads.
+		return m.conversationItem, true
+	}
 	if m.convItemID != row.ID {
 		m.convItemID = row.ID
 		m.convTurns, m.convActivities, m.convPartials, m.convLive = 0, 0, 0, 0

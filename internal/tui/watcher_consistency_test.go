@@ -10,6 +10,7 @@ import (
 
 	"github.com/Speculative/ostraka/internal/models"
 	"github.com/Speculative/ostraka/internal/store"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func watcherFixture(t *testing.T) (model, *store.Store, string) {
@@ -133,6 +134,63 @@ func TestLiveRefreshDuringReplyCompletion(t *testing.T) {
 				t.Fatal("live removal changed persisted reply")
 			}
 		})
+	}
+}
+
+func TestLiveRefreshContinuesAfterSubmittingFollowUp(t *testing.T) {
+	m, s, id := watcherFixture(t)
+	sup := &fakeSupervisor{busyID: id}
+	m.sup = sup
+	path := filepath.Join(s.Root, "supervisor", "live-"+id+".txt")
+	header := "\x00ostraka-live-start " + time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano) + "\n"
+	writeProgress := func(progress string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(header+progress), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProgress("Progress before submit")
+	m = applyWatcher(m, true)
+	m.conv.GotoBottom()
+	if !strings.Contains(m.conv.View(), "Progress before submit") {
+		t.Fatal("initial live progress is outside the viewport")
+	}
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = next.(model)
+	if m.mode != modeCompose {
+		t.Fatal("turn composer did not open")
+	}
+	m.input.SetValue("A short follow-up")
+	next, reload := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m = next.(model)
+	if m.err != nil || len(sup.enqueued) != 1 || sup.enqueued[0] != id {
+		t.Fatalf("follow-up was not queued: enqueued=%v err=%v", sup.enqueued, m.err)
+	}
+	// Provider progress can arrive while the submit-triggered reload is pending.
+	writeProgress("Progress during reload")
+	m = applyWatcher(m, true)
+	if !strings.Contains(m.conv.View(), "Progress during reload") {
+		t.Fatal("pending submit reload prevented live progress from rendering")
+	}
+	next, readConversation := m.Update(reload())
+	m = next.(model)
+	if readConversation == nil || m.conversationRequestedID != id {
+		t.Fatal("summary reload did not schedule the selected conversation read")
+	}
+	writeProgress("Progress during conversation read")
+	m = applyWatcher(m, true)
+	if !strings.Contains(m.conv.View(), "Progress during conversation read") {
+		t.Fatal("pending conversation read prevented live progress from rendering")
+	}
+	m = runReadCmd(t, m, readConversation)
+
+	writeProgress("Progress after reload")
+	m = applyWatcher(m, true)
+	view := m.conv.View()
+	if !m.conv.AtBottom() || !strings.Contains(view, "A short follow-up") ||
+		!strings.Contains(view, "Progress after reload") {
+		t.Fatalf("bottom viewport stopped following the active run after submit: %q", view)
 	}
 }
 
