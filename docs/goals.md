@@ -48,11 +48,11 @@ ostraka goal start <item-id>
 ostraka item turn <item-id> --actor user --content-stdin
 ```
 
-Goal mode holds new dispatches for unrelated items; already running turns
-finish normally. A root goal permits dispatches for its direct children. A
-child goal permits only its own item; newly created siblings do not join it.
-Goal turns use the serialized code slot. Chat children can overlap, and each
-item retains the usual rule that two dispatches cannot run at once.
+Goal turns use the serialized code slot. A root goal permits CODE dispatches
+for its direct children. During a child goal, other CODE requests stay queued
+until the goal ends. Already running turns finish normally. CHAT dispatches
+can overlap with a goal on any other item, including a different top-level
+item. Each item can run only one dispatch at a time.
 
 For delegated work during a root goal, an agent creates a self-contained
 child with `item add --parent <goal-id> --status active`. Ostraka queues that

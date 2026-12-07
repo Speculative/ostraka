@@ -28,7 +28,7 @@ messages sent before the next admission can share one dispatch.
 | Dispatches paused | Saved requests wait for `P` in the TUI or **Resume** in the supervising browser. Ending a paused goal releases that goal's pause. |
 | Code slot occupied | Code and goal requests wait for the running code or goal turn to finish. Chat work can overlap. Each item has at most one running turn. |
 | Goal armed | That item waits for its initiating user message or for a switch out of GOAL. Other items can still dispatch. |
-| Goal active | A root goal admits its own item and direct children. A child goal admits only its own item. Unrelated work remains queued until the goal ends. |
+| Goal active | CHAT requests can run on other items, including unrelated roots. A root goal gives its direct children access to the code slot between goal turns. Other CODE requests remain queued until the goal ends. |
 | Failed or interrupted turn | A provider failure holds its request for retry. Authentication failures return to Pending User. A deliberate Stop returns unanswered work to Pending User unless a newer request is queued. An active goal uses its pause control. |
 | Shutdown or missed notification | Startup and polling rediscover saved requests. Work interrupted by supervisor shutdown remains queued unless it already received an agent reply or changed status. |
 

@@ -217,6 +217,22 @@ func TestGoalLoopsWithoutReplyAndReleasesUnrelatedWorkOnEnd(t *testing.T) {
 	if second.id != owner.ID || !strings.Contains(second.prompt, owner.Goal.Prompt) || !strings.Contains(second.prompt, "active Ostraka goal") {
 		t.Fatalf("continuation = %+v", second)
 	}
+	chat, err := st.CreateItem(models.ChannelInbox, "chat", "body", models.TypeThread, models.StatusActive, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetMode(chat.ID, models.AgentModeChat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddTurn(chat.ID, models.ActorUser, "Discuss this item."); err != nil {
+		t.Fatal(err)
+	}
+	s.Enqueue(chat.ID)
+	concurrent := nextGoalCall(t, h)
+	if concurrent.id != chat.ID {
+		t.Fatalf("during goal = %s, want unrelated chat %s", concurrent.id, chat.ID)
+	}
+	close(concurrent.release)
 	if _, err := st.EndGoal(owner.ID); err != nil {
 		t.Fatal(err)
 	}

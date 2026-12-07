@@ -58,10 +58,12 @@ func (s *Store) EndGoal(itemID string) (models.Item, error) {
 	return s.setMode(itemID, models.AgentModeCode)
 }
 
-// GoalAllows defines dispatch membership. A root owns its direct children;
-// a child goal is isolated even when siblings are subsequently created.
+// GoalAllows checks whether a dispatch can run during an active goal.
+// Chat can run across families. Code is limited to the goal's direct children
+// when the goal is on a root item.
 func GoalAllows(goal, item models.Item) bool {
-	return goal.ID == item.ID || (goal.Parent == "" && item.Parent == goal.ID)
+	return item.Mode == models.AgentModeChat || goal.ID == item.ID ||
+		(goal.Parent == "" && item.Parent == goal.ID)
 }
 
 // GoalDispatchReady checks whether an automatic continuation can be queued.
