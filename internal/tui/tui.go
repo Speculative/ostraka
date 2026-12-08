@@ -1430,6 +1430,7 @@ func (m model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.editingProject = true
 			m.projectPreview = false
 			m.mode = modeCompose
+			m.resetVimEditor()
 			m.input.Reset()
 			m.input.SetValue(m.projectEntries[m.selected].content)
 			m.input.CursorEnd()
@@ -3248,11 +3249,11 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	//   Backspace → pre-shrink  (below max height only; at max height handled post-update)
 	switch msg.String() {
 	case "enter":
-		if visualLines >= prevH && prevH < inputMaxHeight {
+		if !m.editingProject && visualLines >= prevH && prevH < inputMaxHeight {
 			m = m.adjustInputHeight(prevH + 1)
 		}
 	case "backspace":
-		if atLineStart && cursorLine > 0 && visualLines > inputMinHeight && visualLines == prevH && prevH < inputMaxHeight {
+		if !m.editingProject && atLineStart && cursorLine > 0 && visualLines > inputMinHeight && visualLines == prevH && prevH < inputMaxHeight {
 			m = m.adjustInputHeight(prevH - 1)
 		}
 	}
@@ -3270,13 +3271,14 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.closeMentionPicker()
 		setTextareaCursorOffset(&m.input, vimNormalCursor([]rune(m.input.Value()), textareaCursorOffset(m.input)))
 	}
-	if m.editingNewItemDraft() || !m.editingProject {
-		m.draftSequence++
-		sequence := m.draftSequence
-		cmd = tea.Batch(cmd, tea.Tick(draftDebounce, func(time.Time) tea.Msg {
-			return draftCheckpointMsg{sequence: sequence}
-		}))
+	if m.editingProject {
+		return m, cmd
 	}
+	m.draftSequence++
+	sequence := m.draftSequence
+	cmd = tea.Batch(cmd, tea.Tick(draftDebounce, func(time.Time) tea.Msg {
+		return draftCheckpointMsg{sequence: sequence}
+	}))
 	newVisualLines := m.inputVisualLineCount()
 
 	newH := m.currentInputHeight()
@@ -3299,6 +3301,9 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) scheduleDraftCheckpoint(cmd tea.Cmd) (tea.Model, tea.Cmd) {
+	if m.editingProject {
+		return m, cmd
+	}
 	m.draftSequence++
 	sequence := m.draftSequence
 	return m, tea.Batch(cmd, tea.Tick(draftDebounce, func(time.Time) tea.Msg {
@@ -3558,7 +3563,7 @@ func (m model) View() string {
 		// Project documents use the reading pane as their editor. Match the
 		// reader's padding and scrollbar so the cursor appears in place without
 		// leaving a second, narrow composer below it.
-		taView := m.input.View()
+		taView := m.turnTextareaView()
 		tvp := textareaViewport(&m.input)
 		scrollbar := renderScrollbar(m.input.Height(), tvp.TotalLineCount(), tvp.YOffset)
 		convPanel = lipgloss.NewStyle().Padding(1, 0, 1, 1).Render(
@@ -3727,6 +3732,7 @@ func shortcutHelpContent(width int) string {
 			{"Review threads", "Tab switches code/threads; l focuses the first thread or opens the thread at a code marker; j/k select whole threads; t replies; h returns to code; x discards an unsent message; F requests a commit; X dismisses a review and retains its discussion on disk."},
 			{"e", "Edit the selected project document."},
 			{"Ctrl+O", "Toggle between the project document editor and Markdown preview."},
+			{"Esc", "In the project editor, enter normal mode from insert mode. In normal mode or preview, discard unsaved edits."},
 		}},
 		{title: "Writing and selection", rows: []shortcutHelpRow{
 			{"Ctrl+S", "Submit a turn in either editor mode, create an item, or save the current edit."},
@@ -4360,6 +4366,22 @@ func (m model) renderFooter() string {
 	case modeFilter:
 		text = "enter apply  esc cancel"
 	case modeCompose:
+		if m.editingProject {
+			bindings := "ctrl+o preview  ctrl+s save"
+			switch {
+			case m.projectPreview:
+				text = "ctrl+o edit  ctrl+s save  esc cancel  pgup/pgdn scroll"
+			case m.vim.visualLine && m.vim.visual:
+				text = "VISUAL LINE  d/c/y selection  esc normal  " + bindings
+			case m.vim.visual:
+				text = "VISUAL  d/c/y selection  esc normal  " + bindings
+			case m.vim.normal:
+				text = "NORMAL  i/a insert  h/j/k/l move  esc cancel  " + bindings
+			default:
+				text = "INSERT  esc normal  " + bindings
+			}
+			break
+		}
 		if m.reviewComposer.active && m.reviewComposer.selectingDestination {
 			if m.reviewComposer.commitOnSelection {
 				text = "choose session for LGTM · ↑/↓ select  enter/tab send and dispatch  esc cancel"
@@ -4394,12 +4416,6 @@ func (m model) renderFooter() string {
 				if !m.mentionPicker.open {
 					text = strings.Replace(text, "esc cancel", "esc normal", 1)
 				}
-			}
-		}
-		if m.editingProject {
-			text = "ctrl+o preview  ctrl+s save project document  esc cancel"
-			if m.projectPreview {
-				text = "ctrl+o edit  ctrl+s save project document  esc cancel  pgup/pgdn scroll"
 			}
 		}
 		if m.editingNewItemDraft() {
@@ -4513,7 +4529,7 @@ func (m model) renderFooter() string {
 			text = "tab diff · l first thread · j/k threads · h code · a ask · t reply · x discard · b batch · F commit · X dismiss · @ target · r refresh"
 		} else if m.projectPane == reviewProjectPane {
 			text = "h/l focus · j/k move · / search · c context · d split · v range · s side · a ask · @ target · tab threads · b batch · F commit · X dismiss · r refresh"
-		} else {
+		} else if !m.editingProject {
 			text = "? help  ←/→ focus  f copy  1-4 views"
 		}
 	}

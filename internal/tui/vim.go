@@ -40,7 +40,7 @@ func (m *model) resetVimEditor() {
 }
 
 func (m model) vimTextareaEditor() bool {
-	return m.mode == modeCompose && !m.editingProject && !m.reviewComposer.active
+	return m.mode == modeCompose && !m.projectPreview && !m.reviewComposer.active
 }
 
 func (m model) handleVimMovement(msg tea.KeyMsg) (model, tea.Cmd, bool) {

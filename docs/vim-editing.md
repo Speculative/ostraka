@@ -1,7 +1,8 @@
-# Turn editor
+# Vim editing
 
-The turn editor and the new-item title and body editors use Vim-style modal
-editing. Each editor opens in insert mode. New-item titles are single-line.
+The turn editor, the new-item title and body editors, and the Project Context
+editors use Vim-style modal editing. Each editor opens in insert mode. New-item
+titles are single-line.
 Enter advances from the title to the body in either mode. Ctrl+S creates the
 item from the body editor, and Ctrl+C discards the new-item draft.
 
@@ -26,6 +27,11 @@ navigation shortcuts. Unbound commands have no effect.
 
 Terminal bracketed paste inserts literal text in either editing mode; its
 contents cannot submit a turn or execute commands.
+
+In Project Context, Ctrl+O toggles Markdown preview and restores the editing
+mode and cursor when you return. Ctrl+S saves the document. Esc in insert mode
+enters normal mode, and Esc in visual mode clears the selection. Esc in normal
+mode or preview closes the editor and discards unsaved edits.
 
 ## Supported commands
 

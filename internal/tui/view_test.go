@@ -1133,6 +1133,77 @@ func TestProjectDocumentEditorFillsPaneAndTogglesMarkdownPreview(t *testing.T) {
 	}
 }
 
+func TestProjectDocumentVimEditing(t *testing.T) {
+	for _, document := range []struct {
+		name  string
+		pane  int
+		write func(*store.Store, string) error
+		read  func(*store.Store) (string, error)
+	}{
+		{"instructions", 1, (*store.Store).ReplaceProjectInstructions, (*store.Store).ProjectInstructions},
+		{"brief", 2, (*store.Store).ReplaceProjectBrief, (*store.Store).ProjectBrief},
+	} {
+		t.Run(document.name, func(t *testing.T) {
+			st, err := store.NewStore(filepath.Join(t.TempDir(), ".ostraka"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const original = "first\nsecond"
+			if err := document.write(st, original); err != nil {
+				t.Fatal(err)
+			}
+			m := newModel(st, nil, nil)
+			m.width, m.height = 80, 24
+			m.projectPane = document.pane
+			m.showProjectContext()
+			press := func(msg tea.KeyMsg) {
+				next, _ := m.Update(msg)
+				m = next.(model)
+			}
+			edit := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}}
+			esc := tea.KeyMsg{Type: tea.KeyEsc}
+			preview := tea.KeyMsg{Type: tea.KeyCtrlO}
+			press(edit)
+			press(tea.KeyMsg{Type: tea.KeyEnter})
+			if m.input.Height() != m.height-4 {
+				t.Fatalf("typing changed the full-pane height to %d", m.input.Height())
+			}
+			press(esc)
+			if !m.editingProject || !m.vim.normal || !strings.Contains(m.renderFooter(), "NORMAL") {
+				t.Fatal("Escape did not switch the active project editor to Normal mode")
+			}
+			m = vimTestKeys(m, "g", "g", "V")
+			press(esc)
+			if !m.editingProject || !m.vim.normal || m.vim.visual {
+				t.Fatal("Escape did not clear the visual selection in place")
+			}
+			m = vimTestKeys(m, "d", "d")
+			if got := strings.TrimSpace(m.input.Value()); got != "second" {
+				t.Fatalf("dd left %q, want second", got)
+			}
+			press(preview)
+			press(preview)
+			if m.projectPreview || !m.vim.normal {
+				t.Fatal("closing preview did not restore Normal mode")
+			}
+			press(esc)
+			if m.editingProject || m.mode != modeNav {
+				t.Fatal("Escape in Normal mode did not close the editor")
+			}
+			press(edit)
+			if !m.editingProject || m.vim.normal || strings.TrimSpace(m.input.Value()) != original {
+				t.Fatal("reopening did not start in Insert mode with the saved document")
+			}
+			press(esc)
+			m = vimTestKeys(m, "g", "g", "d", "d")
+			press(tea.KeyMsg{Type: tea.KeyCtrlS})
+			if got, err := document.read(st); err != nil || strings.TrimSpace(got) != "second" {
+				t.Fatalf("saved document = %q, err = %v", got, err)
+			}
+		})
+	}
+}
+
 func TestProjectContextIgnoresQueuedItemReloads(t *testing.T) {
 	m := model{
 		view:        channelView(models.ChannelInbox),
