@@ -27,6 +27,8 @@ type TurnResult struct {
 	// TrailingText is top-level assistant prose following the last reasoning
 	// or tool activity. Only a successful dispatch may use it as a reply.
 	TrailingText string
+	// Codex can finish reporting earlier items after emitting a final answer.
+	codexFinalAnswer bool
 	// IsAuthenticationError is set when the provider reports a structured
 	// authentication failure, such as Codex App Server's unauthorized error.
 	IsAuthenticationError bool
@@ -864,8 +866,9 @@ func parseAppServerEvent(message appServerMessage, result *TurnResult, onEvent f
 		if json.Unmarshal(message.Params, &params) != nil {
 			return
 		}
-		if params.Item.Type != "agentMessage" {
+		if codexReplyBoundary(params.Item.Type) {
 			result.TrailingText = ""
+			result.codexFinalAnswer = false
 		}
 		if onEvent == nil {
 			return
@@ -894,20 +897,26 @@ func parseAppServerEvent(message appServerMessage, result *TurnResult, onEvent f
 		// recovery while retaining the last message as the provider result.
 		var params struct {
 			Item struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type  string `json:"type"`
+				Text  string `json:"text"`
+				Phase string `json:"phase"`
 			} `json:"item"`
 		}
 		if json.Unmarshal(message.Params, &params) != nil {
 			return
 		}
 		if params.Item.Type != "agentMessage" {
-			result.TrailingText = ""
+			if !result.codexFinalAnswer && codexReplyBoundary(params.Item.Type) {
+				result.TrailingText = ""
+			}
 			return
 		}
 		if text := strings.TrimSpace(params.Item.Text); text != "" {
 			result.ResultText = text
 			result.appendTrailingText(text)
+			if params.Item.Phase == "final_answer" {
+				result.codexFinalAnswer = true
+			}
 			if onEvent != nil {
 				onEvent(text)
 			}
@@ -938,6 +947,19 @@ func parseAppServerEvent(message appServerMessage, result *TurnResult, onEvent f
 		if params.Turn.Status != "completed" {
 			result.TrailingText = ""
 		}
+	}
+}
+
+// Codex also reports lifecycle items such as contextCompaction and
+// exitedReviewMode. Those events do not represent assistant work.
+func codexReplyBoundary(itemType string) bool {
+	switch itemType {
+	case "reasoning", "plan", "commandExecution", "fileChange", "mcpToolCall",
+		"dynamicToolCall", "collabAgentToolCall", "functionCallOutput",
+		"webSearch", "imageView", "imageGeneration", "sleep":
+		return true
+	default:
+		return false
 	}
 }
 

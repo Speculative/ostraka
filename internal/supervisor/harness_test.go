@@ -265,6 +265,32 @@ func TestCodexTrailingTextFollowsLastReasoningOrTool(t *testing.T) {
 	}
 }
 
+func TestCodexTrailingTextSurvivesLifecycleNotifications(t *testing.T) {
+	var result TurnResult
+	notify := func(method, params string) {
+		parseAppServerEvent(appServerMessage{Method: method, Params: json.RawMessage(params)}, &result, nil)
+	}
+	notify("item/started", `{"item":{"type":"reasoning","id":"reasoning-1"}}`)
+	notify("item/completed", `{"item":{"type":"agentMessage","phase":"final_answer","text":"Reviewed both overlays."}}`)
+	notify("item/completed", `{"item":{"type":"reasoning","id":"reasoning-1"}}`)
+	notify("item/started", `{"item":{"type":"contextCompaction"}}`)
+	notify("item/completed", `{"item":{"type":"contextCompaction"}}`)
+	notify("turn/completed", `{"turn":{"status":"completed"}}`)
+	if result.TrailingText != "Reviewed both overlays." {
+		t.Fatalf("trailing text after lifecycle notifications = %q", result.TrailingText)
+	}
+
+	notify("item/started", `{"item":{"type":"commandExecution"}}`)
+	if result.TrailingText != "" {
+		t.Fatalf("trailing text after fresh tool activity = %q", result.TrailingText)
+	}
+	notify("item/completed", `{"item":{"type":"agentMessage","text":"Checked again."}}`)
+	notify("item/completed", `{"item":{"type":"contextCompaction"}}`)
+	if result.TrailingText != "Checked again." {
+		t.Fatalf("trailing text without a phase = %q", result.TrailingText)
+	}
+}
+
 func TestClaudeTrailingTextFollowsLastReasoningOrTool(t *testing.T) {
 	var result TurnResult
 	parse := func(line string) { parseClaudeStreamLine(line, &result, nil) }
