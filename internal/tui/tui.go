@@ -4604,12 +4604,12 @@ func (m model) renderAgentInfo(itemID string) string {
 func (m model) agentMode(itemID string) models.AgentMode {
 	for _, item := range m.items {
 		if item.ID == itemID {
-			return models.NormalizeAgentMode(item.Mode)
+			return item.DispatchMode()
 		}
 	}
 	for _, item := range m.allItems {
 		if item.ID == itemID {
-			return models.NormalizeAgentMode(item.Mode)
+			return item.DispatchMode()
 		}
 	}
 	return models.AgentModeCode
@@ -5611,6 +5611,21 @@ func (m *model) updateConv() {
 		return decorateMentions(rendered, decorations)
 	}
 	sb.WriteString(renderContent(item.Body, w))
+	if worker := item.Delegation; worker != nil {
+		state := worker.Outcome
+		if state == "" {
+			switch {
+			case worker.StopRequested:
+				state = "stopping"
+			case !item.DispatchAcknowledgedAt.IsZero():
+				state = "working"
+			default:
+				state = "queued"
+			}
+		}
+		sb.WriteString("\n\nWorker assignment · " + state + "\n\n")
+		sb.WriteString(renderContent(worker.Assignment, w))
+	}
 	mentioned := itemsForIDs(m.allItems, item.Mentions)
 	backlinks := itemsForIDs(m.allItems, item.Backlinks)
 	if len(m.allItems) == 0 && m.store != nil {
@@ -5735,7 +5750,7 @@ func (m *model) updateConv() {
 			if event.activity.Type == store.ActivityItemRenamed && event.activity.PreviousTitle != "" && event.activity.ItemTitle != "" {
 				activityType += "  " + event.activity.PreviousTitle + " → " + event.activity.ItemTitle
 			}
-			if event.activity.Type == store.ActivityItemGroupChanged && event.activity.Result != "" {
+			if (event.activity.Type == store.ActivityItemGroupChanged || event.activity.Type == store.ActivityWorkerFinished) && event.activity.Result != "" {
 				activityType += "  " + event.activity.Result
 			}
 			sb.WriteString(fmt.Sprintf("\n\n%s\nactivity  ·  %s  ·  %s [%s]",

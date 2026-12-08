@@ -62,7 +62,7 @@ func (s *Store) EndGoal(itemID string) (models.Item, error) {
 // Chat can run across families. Code is limited to the goal's direct children
 // when the goal is on a root item.
 func GoalAllows(goal, item models.Item) bool {
-	return item.Mode == models.AgentModeChat || goal.ID == item.ID ||
+	return item.DispatchMode() == models.AgentModeChat || goal.ID == item.ID ||
 		(goal.Parent == "" && item.Parent == goal.ID)
 }
 
@@ -83,6 +83,15 @@ func (s *Store) AcknowledgeDispatch(itemID string, expectedGoal time.Time) (bool
 // AdmitDispatch returns the exact conversation snapshot admitted into the
 // scheduler's selected mode. A newer mode or goal is reconsidered by polling.
 func (s *Store) AdmitDispatch(itemID string, expectedMode models.AgentMode, expectedGoal time.Time) (models.Item, error) {
+	return s.admitDispatch(itemID, expectedMode, expectedGoal, nil)
+}
+
+// AdmitScheduledDispatch also validates the scheduler's worker slot reservation.
+func (s *Store) AdmitScheduledDispatch(itemID string, expectedMode models.AgentMode, expectedGoal time.Time, workerID string) (models.Item, error) {
+	return s.admitDispatch(itemID, expectedMode, expectedGoal, &workerID)
+}
+
+func (s *Store) admitDispatch(itemID string, expectedMode models.AgentMode, expectedGoal time.Time, workerID *string) (models.Item, error) {
 	unlock, err := s.lockItems()
 	if err != nil {
 		return models.Item{}, err
@@ -92,7 +101,23 @@ func (s *Store) AdmitDispatch(itemID string, expectedMode models.AgentMode, expe
 	if err != nil {
 		return models.Item{}, err
 	}
-	if expectedMode != "" && item.Mode != expectedMode {
+	if workerID != nil {
+		actual := ""
+		if item.DelegationPending() {
+			actual = item.Delegation.ID
+		}
+		if *workerID != actual {
+			return models.Item{}, nil
+		}
+	}
+	// A user turn can queue another request while a provider is still running.
+	if !item.DispatchAcknowledgedAt.IsZero() {
+		return models.Item{}, nil
+	}
+	if item.DelegationPending() && item.Delegation.StopRequested {
+		return models.Item{}, nil
+	}
+	if expectedMode != "" && item.DispatchMode() != expectedMode {
 		return models.Item{}, nil
 	}
 	if expectedGoal.IsZero() {

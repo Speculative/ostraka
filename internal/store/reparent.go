@@ -46,6 +46,9 @@ func (s *Store) ReparentItemBy(itemID, newRootID string, flattenChildren bool, a
 	if !ok {
 		return models.Item{}, fmt.Errorf("item %q not found", newRootID)
 	}
+	if item.DelegationPending() {
+		return models.Item{}, fmt.Errorf("stop worker %s before moving it", item.ID)
+	}
 	if item.Mode == models.AgentModeGoal {
 		return models.Item{}, fmt.Errorf("end goal mode for item %s before reparenting it", item.ID)
 	}
@@ -72,6 +75,9 @@ func (s *Store) ReparentItemBy(itemID, newRootID string, flattenChildren bool, a
 		}
 	}
 	for _, child := range children {
+		if child.DelegationPending() {
+			return models.Item{}, fmt.Errorf("stop worker %s before moving its family", child.ID)
+		}
 		if child.Mode == models.AgentModeGoal {
 			return models.Item{}, fmt.Errorf("end goal mode for item %s before moving its family", child.ID)
 		}
@@ -304,6 +310,9 @@ func (s *Store) UnparentItemBy(itemID string, actor models.Actor) (models.Item, 
 	item, err := ParseItem(path)
 	if err != nil {
 		return models.Item{}, err
+	}
+	if item.DelegationPending() {
+		return models.Item{}, fmt.Errorf("stop worker %s before moving it", item.ID)
 	}
 	if item.Mode == models.AgentModeGoal {
 		return models.Item{}, fmt.Errorf("end goal mode for item %s before unparenting it", item.ID)

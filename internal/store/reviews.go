@@ -378,18 +378,23 @@ func (s *Store) SubmitReviewBatch(reviewID string) (models.Item, error) {
 // pending review replies and attachment updates for the item. Receipt markers
 // make review content exactly-once across retries or a crash after item write.
 func (s *Store) AddAgentTurnWithReview(itemID, content string) (models.Item, error) {
-	return s.addAgentTurnWithReview(itemID, content, -1)
+	return s.AddAgentTurnWithReviewBy(itemID, content, "")
+}
+
+// AddAgentTurnWithReviewBy keeps a delegated turn's reply on its own item.
+func (s *Store) AddAgentTurnWithReviewBy(itemID, content, dispatchID string) (models.Item, error) {
+	return s.addAgentTurnWithReview(itemID, content, dispatchID, -1)
 }
 
 // RecoverAgentTurn posts a fallback through the normal reply workflow if no
 // agent turn has been added since the dispatch began. The check and append
 // share the same item lock as explicit replies.
 func (s *Store) RecoverAgentTurn(itemID, content string, beforeTurns int) error {
-	_, err := s.addAgentTurnWithReview(itemID, content, beforeTurns)
+	_, err := s.addAgentTurnWithReview(itemID, content, "", beforeTurns)
 	return err
 }
 
-func (s *Store) addAgentTurnWithReview(itemID, content string, beforeTurns int) (models.Item, error) {
+func (s *Store) addAgentTurnWithReview(itemID, content, dispatchID string, beforeTurns int) (models.Item, error) {
 	reviewUnlock, err := s.lockReviews()
 	if err != nil {
 		return models.Item{}, err
@@ -404,6 +409,18 @@ func (s *Store) addAgentTurnWithReview(itemID, content string, beforeTurns int) 
 	item, err := s.GetItem(itemID)
 	if err != nil {
 		return models.Item{}, err
+	}
+	if dispatchID != "" && dispatchID != itemID {
+		if item.DelegationPending() {
+			return models.Item{}, fmt.Errorf("only worker %s can reply for its delegated turn", itemID)
+		}
+		source, err := s.GetItem(dispatchID)
+		if err != nil {
+			return models.Item{}, err
+		}
+		if source.DelegationPending() {
+			return models.Item{}, fmt.Errorf("worker %s must post its reply on its own item", dispatchID)
+		}
 	}
 	if beforeTurns >= 0 {
 		for i := beforeTurns; i < len(item.Turns); i++ {

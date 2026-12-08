@@ -411,7 +411,7 @@ func activitySection(activities []models.Activity, hasUserTurns bool) string {
 			subjectID = activity.ChildID
 		}
 		content, timestamp := "", ""
-		if activity.Type == "subthread.turn" {
+		if activity.Type == "subthread.turn" || (activity.Type == "subthread.worker_finished" && activity.TurnContent != "") {
 			timestamp = activity.Timestamp.UTC().Format(time.RFC3339Nano)
 			runes := []rune(activity.TurnContent)
 			limit := min(4000, remainingTurnRunes)
@@ -490,4 +490,52 @@ func EndGoalCommand(projectRoot, itemID string) string {
 		return fmt.Sprintf("go run ./cmd/ostraka goal end %s", itemID)
 	}
 	return fmt.Sprintf("ostraka goal end %s", itemID)
+}
+
+// DelegationGuidance is repeated for parents with fresh or resumed sessions.
+func DelegationGuidance(projectRoot, parentID string, mode models.AgentMode) string {
+	command := "ostraka"
+	if _, err := os.Stat(filepath.Join(projectRoot, "cmd", "ostraka", "main.go")); err == nil {
+		command = "go run ./cmd/ostraka"
+	}
+	codeGuidance := ""
+	if mode != models.AgentModeChat {
+		codeGuidance = "\nUse --mode code to authorize edits for a worker. CODE workers can overlap your\n" +
+			"turn and other CODE workers you start. Give each writer a clear file scope,\n" +
+			"coordinate changes to shared Git state, and review the combined diff and tests."
+	}
+	return fmt.Sprintf(`
+
+You may explicitly delegate bounded work to direct children of %s.
+Create an idle child with item add --parent %s --status pending-user, then
+use "%s worker start <child-id>" with the complete assignment on stdin.
+Workers default to read-only CHAT.%s
+Start each child when its work can overlap. Inspect its item for progress or
+use "%s worker stop <child-id>" to stop its current request. To resume a
+settled child, start it again with an updated assignment. Workers have one
+turn per request. Continue independent work or post your checkpoint and yield.
+Worker outcomes reach your item through activity updates.`, parentID, parentID, command, codeGuidance, command)
+}
+
+// WorkerGuidance supplies the assignment independently of the session cursor.
+func WorkerGuidance(item models.Item) string {
+	workspace := "Follow the read-only CHAT guidance and recheck relevant state before relying on it."
+	if item.DispatchMode() == models.AgentModeCode {
+		workspace = "Edit within the scope your parent assigned. Recheck the files before editing.\n" +
+			"Coordinate with your parent if you discover overlapping changes, and avoid\n" +
+			"changing shared Git state unless your parent assigned that work."
+	}
+	return fmt.Sprintf(`
+
+--- parallel Ostraka worker ---
+Parent item: %s. This assignment came from your parent dispatch. The parent
+and other workers may also be working in the shared checkout.
+%s
+Use the Ostraka CLI for item changes. Complete one turn, post the result on
+this child item, and yield to the parent. The parent decides whether to
+dispatch you again.
+
+Assignment:
+%s
+--- end parallel Ostraka worker ---`, item.Parent, workspace, item.Delegation.Assignment)
 }

@@ -88,17 +88,43 @@ func (s *Store) PendingActivities(rootID string) ([]models.Activity, error) {
 	if err != nil {
 		return nil, err
 	}
+	type childReply struct {
+		childID   string
+		timestamp time.Time
+	}
+	goalReplies := make(map[childReply]bool)
+	inCurrentGoal := func(activity models.Activity) bool {
+		return owner.Parent == "" && owner.Mode == models.AgentModeGoal && owner.Goal != nil &&
+			owner.Goal.StartedAt.Equal(activity.GoalStartedAt)
+	}
+	for _, activity := range all {
+		if activity.Type == ActivitySubthreadTurn && activity.Actor == models.ActorAgent && inCurrentGoal(activity) {
+			goalReplies[childReply{activity.ChildID, activity.Timestamp.UTC()}] = true
+		}
+	}
 	var pending []models.Activity
 	for _, activity := range all {
-		if activity.Type == ActivitySubthreadTurn {
-			if !activity.Handled && owner.Parent == "" && owner.Mode == models.AgentModeGoal && owner.Goal != nil && owner.Goal.StartedAt.Equal(activity.GoalStartedAt) {
-				pending = append(pending, activity)
-			}
+		if activity.Handled {
 			continue
 		}
-		if !activity.Handled && activity.Actor != models.ActorAgent {
-			pending = append(pending, activity)
+		switch activity.Type {
+		case ActivitySubthreadTurn:
+			if !inCurrentGoal(activity) {
+				continue
+			}
+		case ActivityWorkerFinished:
+			// The same goal already has this reply, even if it acknowledged
+			// the turn before the provider finished. Keep the durable excerpt
+			// available in case the goal ends before the outcome is delivered.
+			if goalReplies[childReply{activity.ChildID, activity.TurnTimestamp.UTC()}] {
+				activity.TurnContent = ""
+			}
+		default:
+			if activity.Actor == models.ActorAgent {
+				continue
+			}
 		}
+		pending = append(pending, activity)
 	}
 	return pending, nil
 }
@@ -146,9 +172,10 @@ func hasChildWake(item models.Item, activities []models.Activity) bool {
 		return false
 	}
 	for _, event := range activities {
-		if !event.Handled && event.Actor != models.ActorAgent &&
+		if !event.Handled &&
 			(item.ActivityWakeAfter.IsZero() || event.Timestamp.After(item.ActivityWakeAfter)) &&
-			(event.Type == ActivitySubthreadClosed || event.Type == ActivitySubthreadDeleted) {
+			(event.Type == ActivityWorkerFinished || (event.Actor != models.ActorAgent &&
+				(event.Type == ActivitySubthreadClosed || event.Type == ActivitySubthreadDeleted))) {
 			return true
 		}
 	}
@@ -231,7 +258,7 @@ func activityID(now time.Time) string {
 }
 
 func (s *Store) appendActivity(rootID string, activity models.Activity) error {
-	if activity.Actor == models.ActorAgent && activity.Type != ActivitySubthreadTurn {
+	if activity.Actor == models.ActorAgent && activity.Type != ActivitySubthreadTurn && activity.Type != ActivityWorkerFinished {
 		// The agent already knows about changes made during its own dispatch.
 		// Keep them in the timeline, but do not feed them back as root work.
 		activity.Handled = true

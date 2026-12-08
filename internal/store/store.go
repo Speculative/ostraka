@@ -323,6 +323,9 @@ func (s *Store) setMode(id string, mode models.AgentMode) (models.Item, error) {
 	if item.Mode == mode {
 		return item, nil
 	}
+	if item.DelegationPending() {
+		return models.Item{}, fmt.Errorf("stop worker %s before changing its mode", id)
+	}
 	if mode == models.AgentModeGoal {
 		goal, found, err := s.GoalItem()
 		if err != nil {
@@ -720,6 +723,9 @@ func (s *Store) appendTurnLocked(id string, actor models.Actor, content string, 
 	if err := s.validateChildStatusTransition(item, item.Status); err != nil {
 		return models.Item{}, err
 	}
+	if commitRequest && item.DelegationPending() {
+		return models.Item{}, fmt.Errorf("stop worker %s before requesting a commit", id)
+	}
 	if commitRequest && models.TerminalStatuses[item.Status] {
 		return models.Item{}, fmt.Errorf("reopen the destination item before requesting a commit")
 	}
@@ -865,6 +871,9 @@ func (s *Store) setStatusLocked(id string, status models.Status, actor models.Ac
 	if err != nil {
 		return models.Item{}, err
 	}
+	if item.DelegationPending() {
+		return models.Item{}, fmt.Errorf("stop worker %s before changing its status", id)
+	}
 	if activate && status == models.StatusActive {
 		status = item.StatusOnActivation()
 	}
@@ -962,6 +971,9 @@ func (s *Store) DeleteItemBy(id string, actor models.Actor) error {
 	deleted, err := ParseItem(path)
 	if err != nil {
 		return err
+	}
+	if deleted.DelegationPending() {
+		return fmt.Errorf("stop worker %s before deleting it", id)
 	}
 	if deleted.Mode == models.AgentModeGoal {
 		return fmt.Errorf("end goal mode for item %s before deleting it", id)

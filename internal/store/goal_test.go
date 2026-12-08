@@ -478,6 +478,9 @@ func TestDispatchTimingSurvivesConcurrentUserTurn(t *testing.T) {
 	if _, err := s.AddTurn(item.ID, models.ActorUser, "while running"); err != nil {
 		t.Fatal(err)
 	}
+	if ok, err := s.AcknowledgeDispatch(item.ID, time.Time{}); err != nil || ok {
+		t.Fatalf("second admission while first is acknowledged: %v, %v", ok, err)
+	}
 	item, err = s.AddTurn(item.ID, models.ActorAgent, "done")
 	if err != nil {
 		t.Fatal(err)

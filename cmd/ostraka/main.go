@@ -785,7 +785,7 @@ var itemTurnCmd = &cobra.Command{
 			actor = models.ActorAgent
 		}
 		if actor == models.ActorAgent {
-			_, err = s.AddAgentTurnWithReview(args[0], content)
+			_, err = s.AddAgentTurnWithReviewBy(args[0], content, strings.TrimSpace(os.Getenv("OSTRAKA_AGENT_ITEM_ID")))
 		} else {
 			_, err = s.AddTurn(args[0], actor, content)
 		}

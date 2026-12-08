@@ -183,6 +183,7 @@ func replyCommand(root, itemID string) string {
 }
 
 const queueCapacity = 64
+const maxParallelWorkers = 4
 
 type enqueueMsg struct {
 	itemID        string
@@ -190,11 +191,14 @@ type enqueueMsg struct {
 	control       bool
 	mode          models.AgentMode
 	goalStartedAt time.Time
+	workerID      string
+	workerOwner   string
 }
 
 // Supervisor drives background agent harnesses, resuming them whenever the
 // user submits a turn on an Ostraka item. One Supervisor allows chat dispatches
-// to overlap with one another and with one serialized code dispatch.
+// to overlap with one another and with one ordinary code dispatch. Explicit
+// CODE workers can share that dispatch's slot with their owning parent.
 type Supervisor struct {
 	root    string
 	harness Harness
@@ -620,7 +624,14 @@ func (s *Supervisor) recoverStaleDispatches() {
 		return
 	}
 	for _, item := range items {
-		if item.Status != models.StatusAgentAcknowledged && item.DispatchAcknowledgedAt.IsZero() {
+		if item.Status != models.StatusAgentAcknowledged && item.DispatchAcknowledgedAt.IsZero() &&
+			!(item.DelegationPending() && item.Delegation.StopRequested) {
+			continue
+		}
+		if item.DelegationPending() {
+			if err := s.store.FinishWorker(item.ID, item.Delegation.ID, "interrupted"); err != nil {
+				s.logger.Printf("item %s: cannot settle interrupted worker: %v", item.ID, err)
+			}
 			continue
 		}
 		// Back to pending-agent rather than pending-user: the turn that
@@ -636,8 +647,8 @@ func (s *Supervisor) recoverStaleDispatches() {
 	}
 }
 
-// Start launches the scheduler that allows chat work to overlap with other
-// chats and one code dispatch. Safe to call once per Supervisor. Non-blocking.
+// Start launches the dispatch scheduler. Safe to call once per Supervisor.
+// Non-blocking.
 func (s *Supervisor) Start() {
 	s.started = true
 	go s.run()
@@ -708,10 +719,10 @@ func (s *Supervisor) queueChildActivity() bool {
 func (s *Supervisor) run() {
 	defer close(s.done)
 	ctx := s.runContext()
-	finished := make(chan dispatchResult)
+	finished := make(chan string)
 	activeItems := make(map[string]bool)
-	activeChats := 0
-	codeActive := false
+	activeWorkers := make(map[string]enqueueMsg)
+	ordinaryWriter := ""
 	var pending []enqueueMsg
 	rescanPending := true
 	rescanActivity := true
@@ -722,26 +733,41 @@ func (s *Supervisor) run() {
 	activityTicker := time.NewTicker(2 * time.Second)
 	defer activityTicker.Stop()
 
-	finish := func(result dispatchResult) {
-		delete(activeItems, result.itemID)
-		if result.mode == models.AgentModeChat {
-			activeChats--
-		} else {
-			codeActive = false
+	finish := func(itemID string) {
+		delete(activeItems, itemID)
+		delete(activeWorkers, itemID)
+		if ordinaryWriter == itemID {
+			ordinaryWriter = ""
 		}
 	}
 	launch := func(msg enqueueMsg) {
-		mode := models.NormalizeAgentMode(msg.mode)
 		activeItems[msg.itemID] = true
-		if mode == models.AgentModeChat {
-			activeChats++
-		} else {
-			codeActive = true
+		if msg.workerID != "" {
+			activeWorkers[msg.itemID] = msg
+		} else if msg.mode != models.AgentModeChat {
+			ordinaryWriter = msg.itemID
 		}
 		go func() {
 			s.dispatch(msg)
-			finished <- dispatchResult{itemID: msg.itemID, mode: mode}
+			finished <- msg.itemID
 		}()
+	}
+	canWrite := func(msg enqueueMsg) bool {
+		owner := msg.workerOwner
+		if msg.workerID == "" {
+			if ordinaryWriter != "" {
+				return false
+			}
+			owner = msg.itemID
+		} else if ordinaryWriter != "" && ordinaryWriter != owner {
+			return false
+		}
+		for _, worker := range activeWorkers {
+			if worker.mode == models.AgentModeCode && worker.workerOwner != owner {
+				return false
+			}
+		}
+		return true
 	}
 
 	for {
@@ -749,7 +775,7 @@ func (s *Supervisor) run() {
 		// turn to unwind so Shutdown retains its old join semantics.
 		if ctx.Err() != nil {
 			pending = nil
-			if activeChats == 0 && !codeActive {
+			if len(activeItems) == 0 {
 				return
 			}
 			finish(<-finished)
@@ -851,12 +877,30 @@ func (s *Supervisor) run() {
 					if goalActive && !store.GoalAllows(goal, item) {
 						continue
 					}
-					msg.mode = item.Mode
+					msg.mode = item.DispatchMode()
+					if item.DelegationPending() {
+						if item.Delegation.StopRequested {
+							if err := s.store.FinishWorker(item.ID, item.Delegation.ID, "stopped"); err != nil {
+								s.logger.Printf("item %s: cannot settle stopped worker: %v", item.ID, err)
+								continue
+							}
+							pending = append(pending[:i], pending[i+1:]...)
+							rescanActivity = true
+							rescanPending = true
+							started = true
+							break
+						}
+						if len(activeWorkers) >= maxParallelWorkers {
+							continue
+						}
+						msg.workerID = item.Delegation.ID
+						msg.workerOwner = item.Parent
+					}
 				}
 
-				// Do not run two sessions for one item at once. Chat work can proceed
-				// while code is active; code work only waits for another code dispatch.
-				if msg.mode != models.AgentModeChat && codeActive {
+				// Only explicit CODE workers can share the write slot with
+				// their parent or with one another.
+				if msg.mode != models.AgentModeChat && !canWrite(msg) {
 					continue
 				}
 				pending = append(pending[:i], pending[i+1:]...)
@@ -875,6 +919,17 @@ func (s *Supervisor) run() {
 			continue
 		case <-ticker.C:
 			rescanPending = true
+			for id, request := range activeWorkers {
+				item, err := s.store.GetItem(id)
+				if err == nil && item.DelegationPending() && item.Delegation.ID == request.workerID && item.Delegation.StopRequested {
+					s.active.mu.Lock()
+					turn := s.active.turns[id]
+					s.active.mu.Unlock()
+					if turn != nil {
+						turn.cancel()
+					}
+				}
+			}
 		case <-activityTicker.C:
 			rescanActivity = true
 		case result := <-finished:
@@ -912,11 +967,6 @@ func (s *Supervisor) run() {
 	}
 }
 
-type dispatchResult struct {
-	itemID string
-	mode   models.AgentMode
-}
-
 func (s *Supervisor) finishDispatch(itemID string, status models.Status, held bool) {
 	if s.store != nil {
 		if err := s.store.FinishDispatch(itemID, status, held); err != nil {
@@ -943,16 +993,23 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	startedAt := time.Now().UTC()
 	runStarted := false
 	partialStatus := "interrupted"
+	workerOutcome := "interrupted"
 	defer func() {
 		if runStarted {
 			s.retainPartialTrace(msg.itemID, beforeTurns, startedAt, partialStatus, ReadLive(s.root, msg.itemID))
 		}
 		live.clear()
+		defer s.setBusy(msg.itemID, false)
+		if runStarted && msg.workerID != "" {
+			if err := s.store.FinishWorker(msg.itemID, msg.workerID, workerOutcome); err != nil {
+				s.logger.Printf("item %s: cannot settle worker: %v", msg.itemID, err)
+			}
+		}
 	}()
 
 	var activities []models.Activity
 	if s.store != nil {
-		item, err := s.store.AdmitDispatch(msg.itemID, msg.mode, msg.goalStartedAt)
+		item, err := s.store.AdmitScheduledDispatch(msg.itemID, msg.mode, msg.goalStartedAt, msg.workerID)
 		if err != nil {
 			s.logger.Printf("item %s: cannot mark acknowledged: %v", msg.itemID, err)
 			return
@@ -997,6 +1054,22 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		s.logger.Printf("item %s: dispatching (%s session %s)", msg.itemID, sf.Provider, sf.SessionID)
 	}
 
+	harness := s.harnessFor(sf.Provider)
+	turnCtx, turnCancel := context.WithCancel(s.runContext())
+	turnCtx = withAgentItemID(turnCtx, msg.itemID)
+	active := &activeTurn{itemID: msg.itemID, cancel: turnCancel}
+	if interruptible, ok := harness.(interruptibleHarness); ok {
+		active.interrupt = interruptible.Interrupt
+	}
+	s.active.mu.Lock()
+	if s.active.turns == nil {
+		s.active.turns = make(map[string]*activeTurn)
+	}
+	s.active.turns[msg.itemID] = active
+	s.active.mu.Unlock()
+	defer turnCancel()
+	defer s.clearActiveTurn(active)
+
 	// The marker makes the working header visible before the provider emits
 	// its first display-worthy event (often after an initial reasoning phase).
 	live.start()
@@ -1004,7 +1077,6 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		s.logger.Printf("item %s: cannot clear previous dispatch error: %v", msg.itemID, err)
 	}
 	s.setBusy(msg.itemID, true)
-	defer s.setBusy(msg.itemID, false)
 
 	var userTurns []string
 	if haveDispatchItem && sf.SessionID != "" {
@@ -1041,23 +1113,11 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	if haveDispatchItem && executionMode == models.AgentModeGoal && dispatchItem.Goal != nil {
 		prompt += agentprompt.GoalGuidance(dispatchItem, agentprompt.EndGoalCommand(filepath.Dir(s.root), dispatchItem.ID))
 	}
-	harness := s.harnessFor(sf.Provider)
-	turnCtx, turnCancel := context.WithCancel(s.runContext())
-	turnCtx = withAgentItemID(turnCtx, msg.itemID)
-	active := &activeTurn{itemID: msg.itemID, cancel: turnCancel}
-	if interruptible, ok := harness.(interruptibleHarness); ok {
-		active.interrupt = interruptible.Interrupt
+	if haveDispatchItem && dispatchItem.DelegationPending() {
+		prompt += agentprompt.WorkerGuidance(dispatchItem)
+	} else if haveDispatchItem && dispatchItem.Parent == "" {
+		prompt += agentprompt.DelegationGuidance(filepath.Dir(s.root), dispatchItem.ID, executionMode)
 	}
-	s.active.mu.Lock()
-	if s.active.turns == nil {
-		s.active.turns = make(map[string]*activeTurn)
-	}
-	s.active.turns[msg.itemID] = active
-	s.active.mu.Unlock()
-	defer func() {
-		turnCancel()
-		s.clearActiveTurn(active)
-	}()
 	result, err := harness.RunTurn(turnCtx, prompt, sf.SessionID, sf.Model, sf.Effort, live.append)
 	if err == nil && result.IsError {
 		err = fmt.Errorf("%s: turn failed: %s", sf.Provider, turnErrorText(result))
@@ -1119,7 +1179,11 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 		if userInterrupted || (!shuttingDown && interrupted) || authenticationFailure {
 			nextStatus = models.StatusPendingUser
 		}
-		s.finishDispatch(msg.itemID, nextStatus, !interrupted)
+		if msg.workerID == "" {
+			s.finishDispatch(msg.itemID, nextStatus, !interrupted)
+		} else {
+			workerOutcome = partialStatus
+		}
 		// A turn cut short still happened: the provider has a session holding
 		// whatever the agent did before it was stopped. Persisting the id is
 		// what stops the resume cursor rewinding past that work — the id is
@@ -1156,7 +1220,12 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 			s.logger.Printf("item %s: cannot mark child activities handled: %v", msg.itemID, err)
 		}
 	}
-	if len(activities) > 0 && !postedAgentTurn {
+	if msg.workerID != "" {
+		workerOutcome = "replied"
+		if !postedAgentTurn {
+			workerOutcome = "no-reply"
+		}
+	} else if len(activities) > 0 && !postedAgentTurn {
 		s.finishDispatch(msg.itemID, models.StatusPendingAgent, true)
 	} else {
 		s.finishDispatch(msg.itemID, models.StatusPendingUser, false)

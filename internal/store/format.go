@@ -23,35 +23,47 @@ var attributionRe = regexp.MustCompile(`^\*\*(\w+) · ([^ ·]+)(?: · acknowledg
 var mentionRe = regexp.MustCompile(`(^|[^A-Za-z0-9_-])@([A-Za-z0-9]+(-[A-Za-z0-9]+)*)`)
 
 type frontmatter struct {
-	DispatchAcknowledgedAt time.Time        `yaml:"dispatch_acknowledged_at,omitempty"`
-	ActivityWakeAfter      time.Time        `yaml:"activity_wake_after,omitempty"`
-	DispatchHeld           bool             `yaml:"dispatch_held,omitempty"`
-	ID                     string           `yaml:"id"`
-	Channel                string           `yaml:"channel"`
-	Type                   string           `yaml:"type"`
-	Status                 string           `yaml:"status"`
-	Mode                   string           `yaml:"mode,omitempty"`
-	Goal                   *goalFrontmatter `yaml:"goal,omitempty"`
-	Created                string           `yaml:"created"`
-	Parent                 string           `yaml:"parent,omitempty"`
-	Group                  string           `yaml:"group,omitempty"`
-	Title                  string           `yaml:"title,omitempty"`
+	Delegation             *delegationFrontmatter `yaml:"delegation,omitempty"`
+	DispatchAcknowledgedAt time.Time              `yaml:"dispatch_acknowledged_at,omitempty"`
+	ActivityWakeAfter      time.Time              `yaml:"activity_wake_after,omitempty"`
+	DispatchHeld           bool                   `yaml:"dispatch_held,omitempty"`
+	ID                     string                 `yaml:"id"`
+	Channel                string                 `yaml:"channel"`
+	Type                   string                 `yaml:"type"`
+	Status                 string                 `yaml:"status"`
+	Mode                   string                 `yaml:"mode,omitempty"`
+	Goal                   *goalFrontmatter       `yaml:"goal,omitempty"`
+	Created                string                 `yaml:"created"`
+	Parent                 string                 `yaml:"parent,omitempty"`
+	Group                  string                 `yaml:"group,omitempty"`
+	Title                  string                 `yaml:"title,omitempty"`
 }
 
-// Quote the initiating text explicitly: yaml.v3's literal-block encoder can
-// discard leading blank lines, while the goal must survive byte-for-byte.
 type goalFrontmatter models.Goal
 
 func (g goalFrontmatter) MarshalYAML() (any, error) {
-	var node yaml.Node
 	type plainGoal goalFrontmatter
-	if err := node.Encode(plainGoal(g)); err != nil {
+	return quoteYAMLText(plainGoal(g), "prompt", g.Prompt)
+}
+
+type delegationFrontmatter models.Delegation
+
+func (d delegationFrontmatter) MarshalYAML() (any, error) {
+	type plainDelegation delegationFrontmatter
+	return quoteYAMLText(plainDelegation(d), "assignment", d.Assignment)
+}
+
+// yaml.v3's literal-block encoder can discard leading blank lines.
+func quoteYAMLText(value any, field, text string) (any, error) {
+	var node yaml.Node
+	if err := node.Encode(value); err != nil {
 		return nil, err
 	}
 	for i := 0; i < len(node.Content); i += 2 {
-		if node.Content[i].Value == "prompt" {
+		if node.Content[i].Value == field {
 			node.Content[i+1].Style = yaml.DoubleQuotedStyle
-			node.Content[i+1].Value = g.Prompt
+			node.Content[i+1].Value = text
+			break
 		}
 	}
 	return &node, nil
@@ -224,6 +236,7 @@ func parseItemData(path string, data []byte) (models.Item, error) {
 		DispatchAcknowledgedAt: fm.DispatchAcknowledgedAt,
 		ActivityWakeAfter:      fm.ActivityWakeAfter,
 		DispatchHeld:           fm.DispatchHeld,
+		Delegation:             (*models.Delegation)(fm.Delegation),
 		ID:                     fm.ID,
 		Channel:                channel,
 		Type:                   itemType,
@@ -256,6 +269,7 @@ func WriteItem(item models.Item, path string) error {
 		DispatchAcknowledgedAt: item.DispatchAcknowledgedAt,
 		ActivityWakeAfter:      item.ActivityWakeAfter,
 		DispatchHeld:           item.DispatchHeld,
+		Delegation:             (*delegationFrontmatter)(item.Delegation),
 		ID:                     item.ID,
 		Channel:                string(item.Channel),
 		Type:                   string(item.Type),

@@ -221,6 +221,7 @@ type Activity struct {
 	Timestamp     time.Time `json:"timestamp"`
 	Handled       bool      `json:"handled"`
 	TurnContent   string    `json:"turn_content,omitempty"`
+	TurnTimestamp time.Time `json:"turn_timestamp,omitzero"`
 	GoalStartedAt time.Time `json:"goal_started_at,omitempty"`
 }
 
@@ -274,7 +275,32 @@ func (item Item) StatusOnActivation() Status {
 	return StatusActive
 }
 
+// Delegation is the latest parent-managed request on a direct child.
+type Delegation struct {
+	QueuedAt      time.Time `json:"queued_at" yaml:"queued_at"`
+	ID            string    `json:"id" yaml:"id"`
+	Assignment    string    `json:"assignment" yaml:"assignment"`
+	Mode          AgentMode `json:"mode,omitempty" yaml:"mode,omitempty"`
+	StopRequested bool      `json:"stop_requested,omitempty" yaml:"stop_requested,omitempty"`
+	Outcome       string    `json:"outcome,omitempty" yaml:"outcome,omitempty"`
+}
+
+func (item Item) DelegationPending() bool {
+	return item.Delegation != nil && item.Delegation.Outcome == ""
+}
+
+func (item Item) DispatchMode() AgentMode {
+	if item.DelegationPending() {
+		if item.Delegation.Mode == AgentModeCode {
+			return AgentModeCode
+		}
+		return AgentModeChat
+	}
+	return NormalizeAgentMode(item.Mode)
+}
+
 type Item struct {
+	Delegation *Delegation
 	Projection *ItemProjection `json:"-"`
 
 	DispatchAcknowledgedAt time.Time
