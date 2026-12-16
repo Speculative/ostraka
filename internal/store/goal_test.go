@@ -204,8 +204,11 @@ func TestGoalDispatchMembershipAndDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sibling.Status != models.StatusActive || GoalAllows(owner, sibling) {
-		t.Fatal("sibling joined child goal")
+	if sibling.Status != models.StatusPendingAgent {
+		t.Fatalf("sibling status = %s, want queued", sibling.Status)
+	}
+	if ok, err := s.AcknowledgeDispatch(sibling.ID, time.Time{}); err != nil || ok {
+		t.Fatalf("sibling admitted during child goal = %v, %v", ok, err)
 	}
 }
 

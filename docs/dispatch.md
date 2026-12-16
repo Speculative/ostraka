@@ -1,10 +1,14 @@
 # Dispatch and status
 
-Set an existing item to **Active** in the TUI, web app, or
+Users can set an existing item to **Active** in the TUI, web app, or
 `ostraka item status <id> active` to apply the same transition. Creating an
 item as Active keeps it idle until you submit a turn or explicitly queue it.
-One exception is an agent-created Active child delegated under a running
-root goal, which starts queued.
+
+When an agent creates an Active item (the default for `item add`) or sets an
+existing item to Active, Ostraka queues an ordinary dispatch, even if the
+item was already answered. An item that's already running keeps its current
+turn without gaining a follow-up. To leave a question for the user without
+queueing a dispatch, agents can use `--status pending-user` on creation.
 
 | Current state | Effect of selecting Active |
 | --- | --- |

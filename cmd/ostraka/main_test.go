@@ -135,6 +135,20 @@ func TestAgentItemCommandsMarkChildChangesAsAgentActions(t *testing.T) {
 		t.Fatalf("agent child creation activity = %+v", activities)
 	}
 	childID := activities[0].ChildID
+	child, err := s.GetItem(childID)
+	if err != nil || child.Status != models.StatusPendingAgent {
+		t.Fatalf("created active child status = %s, err = %v; want queued", child.Status, err)
+	}
+	if _, err := s.AddTurn(childID, models.ActorAgent, "first answer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := itemStatusCmd.RunE(itemStatusCmd, []string{childID, "active"}); err != nil {
+		t.Fatal(err)
+	}
+	child, err = s.GetItem(childID)
+	if err != nil || child.Status != models.StatusPendingAgent {
+		t.Fatalf("reactivated child status = %s, err = %v; want queued", child.Status, err)
+	}
 	if err := itemStatusCmd.RunE(itemStatusCmd, []string{childID, "archived"}); err != nil {
 		t.Fatal(err)
 	}

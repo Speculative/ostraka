@@ -868,15 +868,18 @@ func TestActivationUsesCurrentLifecycleAndConversation(t *testing.T) {
 		name     string
 		status   models.Status
 		answered bool
+		actor    models.Actor
 		want     models.Status
 	}{
-		{"new active", models.StatusActive, false, models.StatusPendingAgent},
-		{"answered", models.StatusPendingUser, true, models.StatusActive},
-		{"already queued", models.StatusPendingAgent, false, models.StatusPendingAgent},
-		{"running", models.StatusAgentAcknowledged, false, models.StatusAgentAcknowledged},
-		{"parked", models.StatusBacklog, false, models.StatusPendingAgent},
-		{"proposed", models.StatusProposed, false, models.StatusPendingAgent},
-		{"archived", models.StatusArchived, false, models.StatusPendingAgent},
+		{"new active", models.StatusActive, false, models.ActorUser, models.StatusPendingAgent},
+		{"answered", models.StatusPendingUser, true, models.ActorUser, models.StatusActive},
+		{"already queued", models.StatusPendingAgent, false, models.ActorUser, models.StatusPendingAgent},
+		{"running", models.StatusAgentAcknowledged, false, models.ActorUser, models.StatusAgentAcknowledged},
+		{"parked", models.StatusBacklog, false, models.ActorUser, models.StatusPendingAgent},
+		{"proposed", models.StatusProposed, false, models.ActorUser, models.StatusPendingAgent},
+		{"archived", models.StatusArchived, false, models.ActorUser, models.StatusPendingAgent},
+		{"agent reactivates answered", models.StatusPendingUser, true, models.ActorAgent, models.StatusPendingAgent},
+		{"agent activates running", models.StatusAgentAcknowledged, false, models.ActorAgent, models.StatusAgentAcknowledged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
@@ -889,11 +892,34 @@ func TestActivationUsesCurrentLifecycleAndConversation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := s.ChangeStatusBy(item.ID, models.StatusActive, models.ActorUser)
+			got, err := s.ChangeStatusBy(item.ID, models.StatusActive, tc.actor)
 			if err != nil || got.Status != tc.want || got.DispatchHeld {
 				t.Fatalf("activation status=%s held=%v err=%v, want %s", got.Status, got.DispatchHeld, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestCreationQueuesActiveAgentRootsOnly(t *testing.T) {
+	s := newTestStore(t)
+	for _, tc := range []struct {
+		actor  models.Actor
+		status models.Status
+		want   models.Status
+	}{
+		{models.ActorAgent, models.StatusActive, models.StatusPendingAgent},
+		{models.ActorAgent, models.StatusPendingUser, models.StatusPendingUser},
+		{models.ActorAgent, models.StatusBacklog, models.StatusBacklog},
+		{models.ActorUser, models.StatusActive, models.StatusActive},
+	} {
+		item, err := s.CreateItemBy(models.ChannelInbox, "new root", "body", models.TypeThread, tc.status, "", tc.actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := s.GetItem(item.ID)
+		if err != nil || saved.Status != tc.want {
+			t.Fatalf("%s creates %s: saved status=%s err=%v, want %s", tc.actor, tc.status, saved.Status, err, tc.want)
+		}
 	}
 }
 

@@ -391,9 +391,7 @@ func (s *Store) CreateItemWithGroupBy(channel models.Channel, title, body string
 			return models.Item{}, fmt.Errorf("cannot create a subthread under terminal item %q", parent)
 		}
 	}
-	// An agent's active child under a root goal is delegated work. Decision
-	// children remain pending-user and never dispatch just because they exist.
-	if parent != "" && actor == models.ActorAgent && status == models.StatusActive && parentItem.Mode == models.AgentModeGoal && parentItem.Goal != nil {
+	if actor == models.ActorAgent && status == models.StatusActive {
 		status = models.StatusPendingAgent
 	}
 	// Check collisions across the complete namespace so live and archived
@@ -828,7 +826,7 @@ func (s *Store) SetStatusBy(id string, status models.Status, actor models.Actor)
 	return s.setStatusBy(id, status, actor, false)
 }
 
-// ChangeStatusBy applies the user-facing activation semantics atomically.
+// ChangeStatusBy applies activation semantics for the caller atomically.
 func (s *Store) ChangeStatusBy(id string, status models.Status, actor models.Actor) (models.Item, error) {
 	return s.setStatusBy(id, status, actor, true)
 }
@@ -876,6 +874,9 @@ func (s *Store) setStatusLocked(id string, status models.Status, actor models.Ac
 	}
 	if activate && status == models.StatusActive {
 		status = item.StatusOnActivation()
+		if actor == models.ActorAgent && status == models.StatusActive {
+			status = models.StatusPendingAgent
+		}
 	}
 	if err := s.validateChildStatusTransition(item, status); err != nil {
 		return models.Item{}, err
