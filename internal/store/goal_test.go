@@ -114,7 +114,7 @@ func TestConcurrentGoalArmingHasOneOwner(t *testing.T) {
 }
 
 func TestGoalSubmissionRequiresLiveItem(t *testing.T) {
-	for _, status := range []models.Status{models.StatusBacklog, models.StatusProposed, models.StatusArchived} {
+	for _, status := range []models.Status{models.StatusBacklog, models.StatusArchived} {
 		t.Run(string(status), func(t *testing.T) {
 			s := goalStore(t)
 			item, err := s.CreateItem(models.ChannelInbox, "parked", "body", models.TypeThread, status, "")

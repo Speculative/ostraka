@@ -58,7 +58,6 @@ func TestWorkflowStatusesAreAbsentFromSelector(t *testing.T) {
 	for _, workflowStatus := range []models.Status{
 		models.StatusPendingAgent,
 		models.StatusAgentAcknowledged,
-		models.StatusProposed,
 	} {
 		for _, status := range userStatuses {
 			if status == workflowStatus {

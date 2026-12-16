@@ -231,7 +231,7 @@ func (s *Store) readIndexMode(summariesOnly, projectRecords bool, queries ...fun
 		return nil, false, err
 	}
 	// Increment when the parser or derivation semantics change.
-	const indexVersion = 4
+	const indexVersion = 5
 	if version != indexVersion {
 		if _, err = db.Exec("DROP TABLE IF EXISTS item_mentions"); err != nil {
 			return nil, false, err

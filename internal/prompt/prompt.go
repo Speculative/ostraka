@@ -94,7 +94,7 @@ outcome and a user request instead of silently choosing one.`
 const activityFollowupGuidance = `Check open siblings' titles and bodies when a
 child decision might change their work. Post a concise turn to an affected
 sibling only when its work changes, citing the source child by ID. Create an
-in-scope subthread only if the user asks for one or the root and proposed child
+in-scope subthread only if the user asks for one or the root and child
 both have distinct discussions to continue. Carry sequential follow-on work
 forward on the root; suggest related items for out-of-scope work. Treat a
 child's outcome as new evidence for the root's existing goal. If it unblocks
@@ -102,7 +102,7 @@ work already authorized by the root goal and conversation, continue that work
 here, including implementation. If the next step needs a user decision or new
 authorization, ask here. Child closure alone does not authorize unrelated
 work. In the final root reply, report the batch's combined effect on root
-completion, next work, and items created or proposed. Recommend archiving only
+completion, next work, and items created or suggested. Recommend archiving only
 when the root goal is met and every remaining child is archived. When reporting
 activity, mention child content only where it justifies a conclusion, citing
 its ID instead of recapping it. If the batch changes nothing, say so in one
@@ -179,10 +179,8 @@ when the user asks for a split. A child created from a child becomes its
 sibling. New items have independent sessions and must be understandable from
 their own title and body. For a parallel in-scope branch, use:
   ostraka item add --parent <root-or-child-id> --channel inbox --status pending-user --title <one-line-title> --body <self-contained-question>
-Use backlog when parking a branch. The root reconciles closed children. For
-out-of-scope work, suggest a related item with:
-  ostraka item suggest --mentions <item-id> ...
-The user decides whether to keep or start it.
+Use backlog when parking a branch. The root reconciles closed children. Suggest
+out-of-scope follow-ups in your reply.
 
 Final reply command:
 {{.ReplyCommand}}`

@@ -313,9 +313,9 @@ func TestUserSettableStatus(t *testing.T) {
 	for _, status := range []models.Status{
 		models.StatusPendingAgent,
 		models.StatusAgentAcknowledged,
-		models.StatusProposed,
 		models.Status("unknown"),
 		models.Status("done"),
+		models.Status("proposed"),
 	} {
 		if _, err := userSettableStatus(string(status)); err == nil {
 			t.Errorf("userSettableStatus(%q) accepted non-user status", status)
@@ -546,10 +546,10 @@ func TestItemShowJSONLoadsActivitiesAndOptInTraces(t *testing.T) {
 }
 
 func TestItemJSONListIncludesActivitiesAndMentionFlags(t *testing.T) {
-	if itemAddCmd.Flags().Lookup("mentions") == nil || itemSuggestCmd.Flags().Lookup("mentions") == nil {
-		t.Fatal("item add and suggest must register --mentions")
+	if itemAddCmd.Flags().Lookup("mentions") == nil {
+		t.Fatal("item add must register --mentions")
 	}
-	if itemAddCmd.Flags().Lookup("related") != nil || itemSuggestCmd.Flags().Lookup("related") != nil {
+	if itemAddCmd.Flags().Lookup("related") != nil {
 		t.Fatal("legacy --related flag remains")
 	}
 	project := t.TempDir()
@@ -594,8 +594,8 @@ func TestMentionFlagsCreateTextMentions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(project)
-	previousAdd, previousSuggest := addFlags, suggestFlags
-	t.Cleanup(func() { addFlags, suggestFlags = previousAdd, previousSuggest })
+	previousAdd := addFlags
+	t.Cleanup(func() { addFlags = previousAdd })
 	addFlags.channel = string(models.ChannelInbox)
 	addFlags.title, addFlags.body = "Source", "body"
 	addFlags.itype, addFlags.status = string(models.TypeThread), string(models.StatusActive)
@@ -608,16 +608,6 @@ func TestMentionFlagsCreateTextMentions(t *testing.T) {
 	}
 	if len(added.Mentions) != 1 || added.Mentions[0] != target.ID || !strings.Contains(added.Body, "@"+target.ID) {
 		t.Fatalf("item add mention = %+v", added)
-	}
-	suggestFlags.channel = string(models.ChannelInbox)
-	suggestFlags.title, suggestFlags.body, suggestFlags.mentions = "Proposal", "body", target.ID
-	id = strings.TrimSpace(string(captureCommandOutput(t, func() error { return itemSuggestCmd.RunE(itemSuggestCmd, nil) })))
-	suggested, err := s.GetItem(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(suggested.Mentions) != 1 || suggested.Mentions[0] != target.ID || !strings.Contains(suggested.Body, "@"+target.ID) {
-		t.Fatalf("item suggest mention = %+v", suggested)
 	}
 }
 

@@ -750,7 +750,7 @@ func (s *Store) appendTurnLocked(id string, actor models.Actor, content string, 
 	})
 	item.Mentions = itemMentionIDs(item.Body, item.Turns)
 	if actor == models.ActorUser && item.Mode == models.AgentModeGoal && item.Goal == nil {
-		if models.TerminalStatuses[item.Status] || item.Status == models.StatusBacklog || item.Status == models.StatusProposed {
+		if models.TerminalStatuses[item.Status] || item.Status == models.StatusBacklog {
 			return models.Item{}, fmt.Errorf("goal mode requires a live item")
 		}
 		if strings.TrimSpace(content) == "" {
@@ -853,7 +853,7 @@ func (s *Store) RequestDispatch(id string, allowParked bool) (models.Item, error
 	}
 	if item.Status == models.StatusAgentAcknowledged ||
 		(!models.AcceptsDispatchRequest(item.Status) &&
-			!(allowParked && (item.Status == models.StatusBacklog || item.Status == models.StatusProposed))) {
+			!(allowParked && item.Status == models.StatusBacklog)) {
 		return item, nil
 	}
 	return s.setStatusLocked(id, models.StatusPendingAgent, models.ActorUser, false)
@@ -892,7 +892,7 @@ func (s *Store) setStatusLocked(id string, status models.Status, actor models.Ac
 			}
 		}
 	}
-	if item.Mode == models.AgentModeGoal && (models.TerminalStatuses[status] || status == models.StatusBacklog || status == models.StatusProposed) {
+	if item.Mode == models.AgentModeGoal && (models.TerminalStatuses[status] || status == models.StatusBacklog) {
 		return models.Item{}, fmt.Errorf("end goal mode for item %s before parking or archiving it", id)
 	}
 	oldStatus := item.Status

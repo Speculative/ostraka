@@ -409,7 +409,7 @@ func TestAttachedBrowserCanChangeNextModelWithoutQueuing(t *testing.T) {
 }
 
 func TestGoResumesWithoutAddingTurn(t *testing.T) {
-	for _, status := range []models.Status{models.StatusActive, models.StatusPendingUser, models.StatusPendingAgent, models.StatusAgentAcknowledged, models.StatusBacklog, models.StatusProposed, models.StatusArchived} {
+	for _, status := range []models.Status{models.StatusActive, models.StatusPendingUser, models.StatusPendingAgent, models.StatusAgentAcknowledged, models.StatusBacklog, models.StatusArchived} {
 		t.Run(string(status), func(t *testing.T) {
 			s := testServer(t)
 			item, err := s.Store.CreateItem(models.ChannelInbox, "Continue", "Context", models.TypeThread, models.StatusActive, "")

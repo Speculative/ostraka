@@ -597,7 +597,6 @@ const (
 	modeSessionModel
 	modeSessionEffort
 	modeQuit
-	modeProposal
 	modeReparent
 	modeGroup
 	modeHelp
@@ -883,15 +882,6 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.focus = focusItemList
 			m.convSelection = -1
 		}
-		// An initial inbox whose first item is an agent suggestion should still
-		// offer the approval flow. A reload of an existing selection must not
-		// reopen it: in particular, toggling the backlog filter can land on an
-		// adjacent proposed row without the user asking for a decision.
-		if m.mode == modeNav && prevID == "" && m.convItemID == "" &&
-			!m.draftSelected && m.selected < len(m.items) &&
-			m.items[m.selected].Status == models.StatusProposed {
-			m.mode = modeProposal
-		}
 		m.refreshPendingDraft()
 		if m.mentionPicker.open {
 			m.refreshMentionPicker()
@@ -1172,8 +1162,6 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			next, cmd = m.handleQuitKey(msg)
 		case modeHelp:
 			next, cmd = m.handleHelpKey(msg)
-		case modeProposal:
-			next, cmd = m.handleProposalKey(msg)
 		case modeReparent:
 			next, cmd = m.handleReparentKey(msg)
 		case modeGroup:
@@ -1263,7 +1251,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.applyListFilter()
 		if m.filterBeforeSelectedID != "" {
 			m.restoreSelection(m.filterBeforeSelectedID)
-			m.showSelected(false)
+			m.showSelected()
 		}
 		m.mode = modeNav
 		m.filterInput.Blur()
@@ -1508,14 +1496,14 @@ func (m model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.draftVisible() && m.draftSelected {
 			return m.activateNewItemDraft()
 		}
-		if m.selected < len(m.items) && m.items[m.selected].Status != models.StatusProposed {
+		if m.selected < len(m.items) {
 			return m.openComposer()
 		}
 	case "c":
 		if m.draftVisible() && m.draftSelected {
 			return m.activateNewItemDraft()
 		}
-		if m.view.archive || m.selected >= len(m.items) || m.items[m.selected].Status == models.StatusProposed {
+		if m.view.archive || m.selected >= len(m.items) {
 			return m, nil
 		}
 		return m.beginNewDraft(rootID(m.items[m.selected]))
@@ -1531,10 +1519,6 @@ func (m model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.beginNewDraft("")
 	case "s":
 		if !m.draftSelected && m.selected < len(m.items) {
-			if m.items[m.selected].Status == models.StatusProposed {
-				m.mode = modeProposal
-				return m, nil
-			}
 			m.mode = modeStatus
 			m.statusIdx = statusIndex(m.items[m.selected].Status)
 		}
@@ -2847,50 +2831,6 @@ func (m model) handleQuitKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-// handleProposalKey keeps an unaccepted suggestion from becoming a hidden
-// half-conversation. The decision changes its lifecycle explicitly: keep
-// parks it, start queues it, and reject removes it.
-func (m model) handleProposalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.selected >= len(m.items) {
-		m.mode = modeNav
-		return m, nil
-	}
-	item := m.items[m.selected]
-	switch msg.String() {
-	case "up", "shift+up":
-		m.mode = modeNav
-		m.moveItemSelectionWithPrompt(-1, false)
-		return m, nil
-	case "j", "down", "shift+down":
-		m.mode = modeNav
-		m.moveItemSelectionWithPrompt(1, false)
-		return m, nil
-	case "esc", "q":
-		m.mode = modeNav
-	case "k":
-		if _, err := m.store.SetStatus(item.ID, models.StatusBacklog); err != nil {
-			m.err = err
-		}
-		m.mode = modeNav
-		return m.requestItemsLoad(m.view, true)
-	case "s":
-		if updated, err := m.store.RequestDispatch(item.ID, true); err != nil {
-			m.err = err
-		} else if updated.Status == models.StatusPendingAgent && m.sup != nil {
-			m.sup.Enqueue(item.ID)
-		}
-		m.mode = modeNav
-		return m.requestItemsLoad(m.view, m.showBacklog)
-	case "x":
-		if err := m.store.DeleteItem(item.ID); err != nil {
-			m.err = err
-		}
-		m.mode = modeNav
-		return m.requestItemsLoad(m.view, m.showBacklog)
-	}
-	return m, nil
-}
-
 // itemStatusIndicator gives goal mode its blue marker while preserving the
 // filled working dot and outlined idle dot.
 func itemStatusIndicator(item models.Item) (string, lipgloss.Color, bool) {
@@ -3100,7 +3040,7 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch msg.String() {
 	case "ctrl+n":
-		if !m.editingNewItemDraft() && !m.editingProject && m.selected < len(m.items) && m.items[m.selected].Status != models.StatusProposed {
+		if !m.editingNewItemDraft() && !m.editingProject && m.selected < len(m.items) {
 			return m.beginRelatedDraft()
 		}
 		return m, nil
@@ -3407,7 +3347,7 @@ func (m model) switchView(v listView) (model, tea.Cmd) {
 	m.convSelection = -1
 	m.selected = 0
 	m.items = nil
-	m.showSelected(false)
+	m.showSelected()
 	return m.requestItemsLoad(v, m.showBacklog)
 }
 
@@ -3525,7 +3465,7 @@ func (m *model) applyListFilter() {
 		selectionChanged = previousID != m.selectedID()
 	}
 	if selectionChanged {
-		m.showSelected(false)
+		m.showSelected()
 	}
 }
 
@@ -3711,7 +3651,7 @@ func shortcutHelpContent(width int) string {
 			{"a", "Create a root item."},
 			{"c", "Create a subthread under the selected item."},
 			{"t / Enter", "Write a turn on the selected item, or reopen its draft."},
-			{"s", "Change status; on a proposed item, start it."},
+			{"s", "Change status."},
 			{"G", "Go: dispatch the selected live item without adding a turn."},
 			{"P", "Pause queued dispatches while batching item changes; active turns continue."},
 			{"Shift+Tab", "Cycle the selected item through CHAT → CODE → GOAL while navigating or writing a turn. Send a user turn to start a goal; cycling away ends it."},
@@ -3746,7 +3686,6 @@ func shortcutHelpContent(width int) string {
 			{"Ctrl+←/→, Alt+←/→", "Move by word in text editors."},
 			{"Ctrl+W, Alt+Backspace", "Delete the previous word in text editors."},
 			{"↑/↓, j/k", "Move through choices in dialogs; Enter selects and Esc goes back."},
-			{"k / s / x", "On a proposed item, keep for later, start now, or reject."},
 			{"g / G, Home / End", "In copy view, jump to the top or bottom; f, Esc, or q returns."},
 		}},
 		{title: "Vim editing", rows: []shortcutHelpRow{
@@ -3812,8 +3751,6 @@ func (m model) modalBox() string {
 		return m.sessionModelPopup()
 	case modeSessionEffort:
 		return m.sessionEffortPopup()
-	case modeProposal:
-		return m.proposalPopup()
 	case modeReparent:
 		return m.reparentPopup()
 	case modeQuit:
@@ -4185,21 +4122,6 @@ func (m model) statusPopup() string {
 	return warningHeaderStyle.Render("set status") + "\n" + strings.Join(rows, "\n")
 }
 
-func (m model) proposalPopup() string {
-	item := models.Item{}
-	if m.selected >= 0 && m.selected < len(m.items) {
-		item = m.items[m.selected]
-	}
-	title := item.Title
-	if title == "" {
-		title = "(untitled)"
-	}
-	contentWidth := m.modalContentWidth()
-	header := ansi.Truncate("agent suggestion [proposed] · "+title, contentWidth, "…")
-	return warningHeaderStyle.Render(header) + "\n" +
-		"k keep for later   s start now   x reject   esc cancel"
-}
-
 func (m model) reparentPopup() string {
 	source := m.reparentItemID
 	start, end := modalListWindow(m.reparentTargetIdx, m.reparentOptionCount(), m.modalOptionRows())
@@ -4443,8 +4365,6 @@ func (m model) renderFooter() string {
 		text = "y quit and stop the running turns  any other key stay"
 	case modeHelp:
 		text = "↑/↓ j/k scroll  pgup/pgdn page  g/G top/bottom  esc/q/? close"
-	case modeProposal:
-		text = "↑/↓ navigate  k keep for later  s start  x reject  esc cancel"
 	case modeReparent:
 		text = "j/k select option  enter choose  esc cancel"
 		if m.selectedReparentUnparent() {
@@ -5239,20 +5159,16 @@ func splitDisplayWidth(s string, width int) (prefix, rest string) {
 // showSelected renders the current selection and parks the pane at its newest
 // content. Opening an item at the top means scrolling past the entire history
 // to reach the part that changed, which is almost never what the reader wants.
-func (m *model) showSelected(promptProposal bool) {
+func (m *model) showSelected() {
 	m.conversationSelectionMovedAt = time.Time{}
 	m.convSelection = -1
 	if m.draftVisible() && m.draftSelected {
 		m.restoreNewItemDraft()
 		m.draftSelected = true
 	}
-	wasModalVisible := m.modalVisible()
-	if promptProposal && m.mode == modeNav && !m.draftSelected && m.selected < len(m.items) && m.items[m.selected].Status == models.StatusProposed {
-		m.mode = modeProposal
-	}
 	wasComposerVisible := m.composerVisible()
 	m.refreshPendingDraft()
-	if wasComposerVisible != m.composerVisible() || wasModalVisible != m.modalVisible() {
+	if wasComposerVisible != m.composerVisible() {
 		*m = m.recalcLayout()
 	}
 	m.updateConv()
@@ -5307,7 +5223,7 @@ func (m model) composerVisible() bool {
 func (m model) modalVisible() bool {
 	switch m.mode {
 	case modeStatus, modeSession, modeSessionModel, modeSessionEffort,
-		modeProposal, modeReparent:
+		modeReparent:
 		return true
 	default:
 		return false
@@ -6366,12 +6282,8 @@ func (m *model) selectListRow(row int) {
 }
 
 func (m *model) moveItemSelection(delta int) {
-	m.moveItemSelectionWithPrompt(delta, true)
-}
-
-func (m *model) moveItemSelectionWithPrompt(delta int, promptProposal bool) {
 	if m.advanceItemSelection(delta) {
-		m.showSelected(promptProposal)
+		m.showSelected()
 	}
 }
 

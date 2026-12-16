@@ -367,9 +367,6 @@ nav {
 .status-dot.pending-agent {
   background: var(--blue);
 }
-.status-dot.proposed {
-  background: var(--tag-3);
-}
 .fold {
   align-self: flex-start;
   padding: 10px 3px;

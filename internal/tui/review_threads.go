@@ -628,7 +628,7 @@ func (m model) focusReviewDestination(item models.Item) (tea.Model, tea.Cmd) {
 	m.restoreSelection(item.ID)
 	m.focus = focusReadingPane
 	m = m.recalcLayout()
-	m.showSelected(false)
+	m.showSelected()
 	return m.requestItemsLoad(m.view, m.showBacklog)
 }
 

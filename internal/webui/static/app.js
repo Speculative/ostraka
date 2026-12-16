@@ -30,7 +30,6 @@
     "agent-acknowledged": "Working",
     backlog: "Backlog",
     archived: "Archived",
-    proposed: "Proposed",
   };
   const views = {
     inbox: ["message-square", "Inbox"],
@@ -299,11 +298,10 @@
       "pending-agent": 1,
       "pending-user": 2,
       active: 3,
-      proposed: 4,
-      backlog: 5,
-      archived: 6,
+      backlog: 4,
+      archived: 5,
     };
-    const rank = (item) => priority[item.Status] ?? 7;
+    const rank = (item) => priority[item.Status] ?? 6;
     const activity = (item) =>
       Date.parse(item.Turns?.at(-1)?.Timestamp || item.Created);
     const families = new Map(
@@ -760,14 +758,10 @@
         button("Stop", () => action("interrupt", { id: i.ID }), "danger"),
       );
     if (i.DispatchHeld || !["agent-acknowledged", "pending-agent", "archived"].includes(i.Status))
-      if (i.DispatchHeld || ["backlog", "proposed"].includes(i.Status) || data.error)
+      if (i.DispatchHeld || i.Status === "backlog" || data.error)
         toolbar.append(
           button(
-            i.Status === "proposed"
-              ? "Accept & queue"
-              : i.Status === "backlog"
-                ? "Activate & queue"
-                : "Retry agent",
+            i.Status === "backlog" ? "Activate & queue" : "Retry agent",
             () => queueAgent(i),
           ),
         );
@@ -1308,7 +1302,7 @@
       [],
       () => action("start", { id: item.ID }),
       "Queue agent",
-      `The agent will continue using this conversation's existing messages. “${item.Title}” will become Queued (pending-agent)${["backlog", "proposed"].includes(item.Status) ? " and leave its parked state" : ""}. To give new instructions, cancel and send a message instead.`,
+      `The agent will continue using this conversation's existing messages. “${item.Title}” will become Queued (pending-agent)${item.Status === "backlog" ? " and leave its parked state" : ""}. To give new instructions, cancel and send a message instead.`,
     );
   }
 

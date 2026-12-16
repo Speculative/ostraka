@@ -34,14 +34,14 @@ func TestPrepareGroupedSortsByFamilyAttentionAndFoldsPerRoot(t *testing.T) {
 func TestPrepareGroupedKeepsBacklogParentsBelowLiveFamilies(t *testing.T) {
 	for _, status := range []models.Status{
 		models.StatusAgentAcknowledged, models.StatusPendingAgent,
-		models.StatusPendingUser, models.StatusActive, models.StatusProposed,
+		models.StatusPendingUser, models.StatusActive,
 	} {
 		t.Run(string(status), func(t *testing.T) {
 			root := mkItem("parked", models.StatusBacklog)
 			child := mkItem("child", status)
 			child.Parent = root.ID
 			child.Created = root.Created.Add(time.Hour)
-			live := mkItem("live", models.StatusProposed)
+			live := mkItem("live", models.StatusActive)
 			all := []models.Item{root, child, live}
 			view := channelView(models.ChannelInbox)
 			items, hidden := view.prepareGrouped(all, true, nil)

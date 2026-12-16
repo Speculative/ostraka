@@ -223,7 +223,7 @@ func TestAgentOrientationIncludesExactReplyCommand(t *testing.T) {
 		"agent reply",
 		"starting a new Ostraka turn alone does not require revalidation",
 		"New items have independent sessions",
-		"ostraka item suggest --mentions <item-id>",
+		"out-of-scope follow-ups in your reply",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("orientation missing %q", want)
@@ -275,8 +275,8 @@ func TestThreadingGuidanceKeepsSequentialConversationInOneItem(t *testing.T) {
 	}
 
 	activityPrompt := normalizeWhitespace(Nudge("root-1", nil, []models.Activity{{Type: "subthread.closed", ChildID: "child-1"}}))
-	if !strings.Contains(activityPrompt, "the root and proposed child both have distinct discussions") {
-		t.Error("activity follow-up guidance does not compare the root with the proposed child")
+	if !strings.Contains(activityPrompt, "the root and child both have distinct discussions") {
+		t.Error("activity follow-up guidance does not compare the root with the child")
 	}
 }
 

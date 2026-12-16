@@ -1580,35 +1580,6 @@ func TestSelectionFollowsAnItemThatResorts(t *testing.T) {
 	}
 }
 
-func TestProposalPopupShowsTheSuggestedItemBodyAndStatus(t *testing.T) {
-	m := newModel(nil, nil, nil)
-	m.width = 100
-	m.height = 30
-	m.items = []models.Item{{
-		ID:      "suggested-item",
-		Channel: models.ChannelInbox,
-		Status:  models.StatusProposed,
-		Title:   "Suggested follow-up",
-		Body:    "Please investigate the deployment notes before changing the release checklist.",
-	}}
-	m.allItems = append([]models.Item(nil), m.items...)
-	m.selected = 0
-	m.mode = modeProposal
-	m = m.recalcLayout()
-
-	plain := ansi.Strip(m.View())
-	for _, want := range []string{
-		"Suggested follow-up",
-		"Please investigate the deployment notes",
-		"agent suggestion [proposed]",
-		"k keep for later",
-	} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("proposal view missing %q: %q", want, plain)
-		}
-	}
-}
-
 func TestModalReplacesTheComposerAtTheBottomOfTheFrame(t *testing.T) {
 	m := newModel(nil, nil, nil)
 	m.width = 100
@@ -1839,12 +1810,12 @@ func TestModalFitsCompactTerminalWithoutPushingFooter(t *testing.T) {
 	}
 }
 
-func TestBacklogToggleDoesNotForceProposalDecision(t *testing.T) {
+func TestBacklogToggleSelectsAdjacentItem(t *testing.T) {
 	active := mkItem("active", models.StatusActive)
-	proposed := mkItem("proposed", models.StatusProposed)
+	adjacent := mkItem("adjacent", models.StatusActive)
 	backlog := mkItem("backlog", models.StatusBacklog)
-	m := newSelectionModel(t, []models.Item{active, proposed, backlog}, 2)
-	m.allItems = []models.Item{active, proposed, backlog}
+	m := newSelectionModel(t, []models.Item{active, adjacent, backlog}, 2)
+	m.allItems = []models.Item{active, adjacent, backlog}
 	m.items = append([]models.Item(nil), m.allItems...)
 	m.showBacklog = true
 	m.backlogVisibilityInitialized = true
@@ -1862,28 +1833,8 @@ func TestBacklogToggleDoesNotForceProposalDecision(t *testing.T) {
 	if m.mode != modeNav {
 		t.Fatalf("backlog toggle opened mode %v, want navigation", m.mode)
 	}
-	if got := m.selectedID(); got != proposed.ID {
-		t.Fatalf("selection after hiding backlog = %q, want adjacent proposed item %q", got, proposed.ID)
-	}
-}
-
-func TestProposalNavigationCanMoveWithoutMakingADecision(t *testing.T) {
-	items := []models.Item{
-		mkItem("before", models.StatusActive),
-		mkItem("suggestion", models.StatusProposed),
-		mkItem("after", models.StatusActive),
-	}
-	m := newSelectionModel(t, items, 1)
-	m.allItems = append([]models.Item(nil), items...)
-	m.mode = modeProposal
-
-	next, _ := m.handleProposalKey(tea.KeyMsg{Type: tea.KeyDown})
-	m = next.(model)
-	if m.mode != modeNav {
-		t.Fatalf("down from proposal mode = %v, want navigation", m.mode)
-	}
-	if got := m.selectedID(); got != "after" {
-		t.Fatalf("selection after proposal navigation = %q, want after", got)
+	if got := m.selectedID(); got != adjacent.ID {
+		t.Fatalf("selection after hiding backlog = %q, want adjacent item %q", got, adjacent.ID)
 	}
 }
 

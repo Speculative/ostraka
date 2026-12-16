@@ -50,11 +50,11 @@ async function check(name, items, expected, options = {}) {
     view: "archive", children: { root: ["second", "first"] },
   });
   await check("Inbox uses TUI status priority", [
-    item("proposed", "proposed", 1), item("user", "pending-user", 1),
+    item("user", "pending-user", 1),
     item("active", "active", 1), item("queued", "pending-agent", 1),
     item("working", "agent-acknowledged", 1), item("unknown", "future", 1),
     item("backlog", "backlog", 1),
-  ], ["working", "queued", "user", "active", "proposed", "backlog", "unknown"]);
+  ], ["working", "queued", "user", "active", "backlog", "unknown"]);
   await check("Inbox uses family priority then newest family activity", [
     item("recent", "active", 2, 7), item("old", "active", 3),
     item("family", "active", 1), item("kid", "pending-user", 1, 4, "family"),

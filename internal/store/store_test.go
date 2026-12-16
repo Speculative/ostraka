@@ -876,7 +876,6 @@ func TestActivationUsesCurrentLifecycleAndConversation(t *testing.T) {
 		{"already queued", models.StatusPendingAgent, false, models.ActorUser, models.StatusPendingAgent},
 		{"running", models.StatusAgentAcknowledged, false, models.ActorUser, models.StatusAgentAcknowledged},
 		{"parked", models.StatusBacklog, false, models.ActorUser, models.StatusPendingAgent},
-		{"proposed", models.StatusProposed, false, models.ActorUser, models.StatusPendingAgent},
 		{"archived", models.StatusArchived, false, models.ActorUser, models.StatusPendingAgent},
 		{"agent reactivates answered", models.StatusPendingUser, true, models.ActorAgent, models.StatusPendingAgent},
 		{"agent activates running", models.StatusAgentAcknowledged, false, models.ActorAgent, models.StatusAgentAcknowledged},

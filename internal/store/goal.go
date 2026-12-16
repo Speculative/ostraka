@@ -70,7 +70,7 @@ func GoalAllows(goal, item models.Item) bool {
 func GoalDispatchReady(item models.Item) bool {
 	return item.Mode == models.AgentModeGoal && item.Goal != nil && !item.Goal.Paused &&
 		item.Status != models.StatusAgentAcknowledged && item.Status != models.StatusBacklog &&
-		item.Status != models.StatusProposed && !models.TerminalStatuses[item.Status]
+		!models.TerminalStatuses[item.Status]
 }
 
 // AcknowledgeDispatch rechecks both the normal status admission and the goal

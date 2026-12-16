@@ -47,7 +47,7 @@ func TestGoQueuesWithoutAddingTurn(t *testing.T) {
 }
 
 func TestGoIgnoresUnavailableItems(t *testing.T) {
-	for _, status := range []models.Status{models.StatusBacklog, models.StatusArchived, models.StatusProposed, models.StatusPendingAgent, models.StatusAgentAcknowledged} {
+	for _, status := range []models.Status{models.StatusBacklog, models.StatusArchived, models.StatusPendingAgent, models.StatusAgentAcknowledged} {
 		t.Run(string(status), func(t *testing.T) {
 			m := newModel(nil, nil, nil)
 			m.items = []models.Item{{ID: "item", Status: status}}

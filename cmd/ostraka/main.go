@@ -68,7 +68,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&debugPath, "debug-log", "", "debug log path (with --debug; default .ostraka/supervisor/debug.jsonl)")
 	rootCmd.AddCommand(initCmd, tuiCmd, itemCmd, preambleCmd, goalCmd, reviewCmd, versionCmd)
 	goalCmd.AddCommand(goalStartCmd, goalEndCmd)
-	itemCmd.AddCommand(itemAddCmd, itemSuggestCmd, itemListCmd, itemShowCmd, itemTurnCmd, itemStatusCmd, itemRenameCmd, itemRmCmd, itemReparentCmd, itemUnparentCmd, itemGroupCmd)
+	itemCmd.AddCommand(itemAddCmd, itemListCmd, itemShowCmd, itemTurnCmd, itemStatusCmd, itemRenameCmd, itemRmCmd, itemReparentCmd, itemUnparentCmd, itemGroupCmd)
 	rootCmd.AddCommand(projectCmd)
 	projectCmd.AddCommand(projectInstructionsCmd, projectBriefCmd)
 	projectInstructionsCmd.AddCommand(projectInstructionsShowCmd, projectInstructionsReplaceCmd, projectInstructionsPackCmd)
@@ -500,45 +500,6 @@ var itemAddCmd = &cobra.Command{
 		fmt.Println(item.ID)
 		return nil
 	},
-}
-
-var suggestFlags struct {
-	channel  string
-	title    string
-	body     string
-	mentions string
-}
-
-var itemSuggestCmd = &cobra.Command{
-	Use:   "suggest --title <title> --body <body> --mentions <id>",
-	Short: "Create a proposed item related to existing work",
-	Args:  cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		s := mustStore()
-		if _, err := s.GetItem(suggestFlags.mentions); err != nil {
-			return err
-		}
-		item, err := s.CreateItem(models.Channel(suggestFlags.channel), suggestFlags.title, suggestFlags.body, models.TypeThread, models.StatusProposed, "")
-		if err != nil {
-			return err
-		}
-		if _, err := s.AddMention(item.ID, suggestFlags.mentions); err != nil {
-			return err
-		}
-		fmt.Println(item.ID)
-		return nil
-	},
-}
-
-func init() {
-	f := itemSuggestCmd.Flags()
-	f.StringVarP(&suggestFlags.channel, "channel", "c", string(models.ChannelInbox), "inbox")
-	f.StringVar(&suggestFlags.title, "title", "", "single-line label for list views (required)")
-	f.StringVar(&suggestFlags.body, "body", "", "opening description (required)")
-	f.StringVar(&suggestFlags.mentions, "mentions", "", "existing item ID to mention (required)")
-	itemSuggestCmd.MarkFlagRequired("title")
-	itemSuggestCmd.MarkFlagRequired("body")
-	itemSuggestCmd.MarkFlagRequired("mentions")
 }
 
 // ── item list ────────────────────────────────────────────────────────────────

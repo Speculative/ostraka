@@ -120,7 +120,7 @@ func TestConversationResponsesRejectOldSelectionAndRevision(t *testing.T) {
 			m.selected = i
 		}
 	}
-	m.showSelected(false)
+	m.showSelected()
 	next, _ := m.Update(oldMsg)
 	m = next.(model)
 	if m.conversationItem.ID == a.ID {

@@ -149,7 +149,7 @@ func (m model) handleSearchLoaded(msg searchLoadedMsg) (tea.Model, tea.Cmd) {
 	if m.filterRestoreID != "" {
 		m.restoreSelection(m.filterRestoreID)
 		m.filterRestoreID = ""
-		m.showSelected(false)
+		m.showSelected()
 	}
 	return m, nil
 }

@@ -231,22 +231,29 @@ old ask
 	}
 }
 
-func TestParseNormalizesLegacyDoneStatus(t *testing.T) {
-	path := writeTemp(t, `---
+func TestParseNormalizesLegacyStatuses(t *testing.T) {
+	for legacy, want := range map[string]models.Status{
+		"done":     models.StatusArchived,
+		"proposed": models.StatusBacklog,
+	} {
+		t.Run(legacy, func(t *testing.T) {
+			path := writeTemp(t, `---
 id: 20240101-120000
 channel: inbox
 type: thread
-status: done
+status: `+legacy+`
 created: 2024-01-01T12:00:00Z
 ---
-completed item
+old item
 `)
-	item, err := store.ParseItem(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if item.Status != models.StatusArchived {
-		t.Errorf("Status: got %q want %q", item.Status, models.StatusArchived)
+			item, err := store.ParseItem(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if item.Status != want || item.Body != "old item" {
+				t.Fatalf("parsed status = %q, body = %q; want %q and the original body", item.Status, item.Body, want)
+			}
+		})
 	}
 }
 

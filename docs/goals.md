@@ -8,7 +8,7 @@ CODE mode. Selecting GOAL alone leaves the item armed, waiting for a prompt.
 If you submit the goal prompt while CODE is still running, the goal dispatch
 waits for that dispatch to finish, then starts in GOAL mode with the saved
 prompt. The CODE dispatch's final reply does not consume or cancel the goal.
-Submitting that turn requires a live item; backlogged, proposed, and archived
+Submitting that turn requires a live item; backlogged and archived
 items reject goal submissions. In the TUI, a rejected turn stays in the composer
 so you can change modes or activate the item before retrying.
 Only one item can be armed or running in goal mode in a project. Its status

@@ -101,7 +101,7 @@ Inbox includes active and backlog conversations in foldable families, with
 all non-archived statuses shown by default. Search, group and status filters
 narrow the list; matching children retain their parent for context. Archive
 remains a separate view, with newest family activity first. Inbox follows the
-TUI: working, queued, your turn, active, proposed, then backlog. Families use
+TUI: working, queued, your turn, active, then backlog. Families use
 their highest-attention status and newest turn (or creation time without turns)
 for ties. Backlogged roots stay parked and follow saved backlog order; children
 follow saved order, then creation order. Archive children use creation order.
@@ -134,8 +134,7 @@ yet been reported. Settings are shared safely with the TUI through locked,
 atomic session updates.
 
 Send submits a new message and queues the agent for normal live items.
-Backlog turns stay parked. Parked items instead offer Activate & queue (or
-Accept & queue for proposals); failures offer Retry agent. These actions first
+Backlog turns stay parked. Parked items instead offer Activate & queue, and failures offer Retry agent. These actions first
 explain that they queue the existing conversation without adding a new message
 and change its status to Queued (`pending-agent`). Attach mode can queue work
 for the existing TUI supervisor; pause/interrupt still require `--supervise`.

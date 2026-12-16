@@ -17,7 +17,9 @@ queueing a dispatch, agents can use `--status pending-user` on creation.
 | Queued (`pending-agent`) | Keeps the request queued and releases any retry hold. |
 | Working (`agent-acknowledged`) | Leaves the current turn running. Sending a message queues a follow-up. |
 | Held after a provider failure | Releases the hold and queues a retry. Resolve any displayed authentication or provider error first. |
-| Backlog, Proposed, or Archived | Reopens the item and applies the conversation rule above. Reopen an archived parent before activating its child. |
+| Backlog or Archived | Reopens the item and applies the conversation rule above. Reopen an archived parent before activating its child. |
+
+Items saved with the former `proposed` status load as backlog items.
 
 A user turn on a live item is saved together with its dispatch request. Turns
 on parked or archived items stay quiet. An agent reply for a running turn

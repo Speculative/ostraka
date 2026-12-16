@@ -42,7 +42,6 @@ const (
 	StatusActive       Status = "active"
 	StatusPendingUser  Status = "pending-user"
 	StatusPendingAgent Status = "pending-agent"
-	StatusProposed     Status = "proposed"
 	// StatusAgentAcknowledged sits between pending-agent and the agent's
 	// reply: the supervisor sets it when a dispatch starts, so a turn that is
 	// being worked on is distinguishable from one still sitting in the queue.
@@ -99,10 +98,12 @@ func UserSettableStatus(status Status) bool {
 }
 
 // NormalizeStatus maps statuses written by older Ostraka versions onto the
-// current lifecycle. "done" and "archived" were behaviorally identical, so
-// archived is now the single terminal status.
+// current lifecycle.
 func NormalizeStatus(status Status) Status {
-	if status == "done" {
+	switch status {
+	case "proposed":
+		return StatusBacklog
+	case "done":
 		return StatusArchived
 	}
 	return status

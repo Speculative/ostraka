@@ -53,9 +53,8 @@ var statusRank = map[models.Status]int{
 	models.StatusPendingAgent:      1,
 	models.StatusPendingUser:       2,
 	models.StatusActive:            3,
-	models.StatusProposed:          4,
-	models.StatusBacklog:           5,
-	models.StatusArchived:          6,
+	models.StatusBacklog:           4,
+	models.StatusArchived:          5,
 }
 
 // rankOf places statuses this build does not know about at the end rather than
