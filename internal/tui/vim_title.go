@@ -29,6 +29,18 @@ func (m model) handleVimTitleKey(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 func (m model) handleVimTitleBufferKey(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 	before := m.vimSnapshot()
 	next, cmd, handled := m.handleVimKey(msg)
+	if !handled && next.vim.replaceMode {
+		// Use the same single-line editing behavior during live input and
+		// dot replay, including literal paste and cursor keys.
+		title := next.title
+		title.SetValue(before.text)
+		title.SetCursor(before.cursor)
+		title, cmd = title.Update(msg)
+		next.input.SetValue(title.Value())
+		setTextareaCursorOffset(&next.input, title.Position())
+		result, checkpoint := next.scheduleDraftCheckpoint(cmd)
+		return result.(model), checkpoint, true
+	}
 	if !handled && msg.Paste && next.vim.normal {
 		text := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(string(msg.Runes))
 		runes := []rune(before.text)
@@ -53,6 +65,8 @@ func (m model) newItemEditorFooter(action string) string {
 		return "VISUAL LINE  d/c/y selection  esc normal  " + action
 	case m.vim.visual:
 		return "VISUAL  d/c/y selection  esc normal  " + action
+	case m.vim.replaceMode:
+		return "REPLACE  esc normal  " + action
 	case m.vim.normal:
 		return "NORMAL  i/a insert  esc keep draft  " + action
 	default:

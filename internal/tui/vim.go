@@ -10,6 +10,8 @@ import (
 // and the item's execution mode. Its zero value starts in insert mode.
 type vimEditor struct {
 	normal        bool
+	replaceMode   bool
+	replaceLast   *vimReplacement
 	count         int
 	pending       string
 	find          rune

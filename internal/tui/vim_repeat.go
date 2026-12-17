@@ -54,6 +54,9 @@ func vimCopyKeys(keys []tea.KeyMsg) []tea.KeyMsg {
 }
 
 func (m model) handleVimKey(msg tea.KeyMsg) (model, tea.Cmd, bool) {
+	if m.vim.replaceMode {
+		return m.handleVimReplace(msg)
+	}
 	key := msg.String()
 	before := m.vimSnapshot()
 	insertOriginal := before.text
@@ -88,7 +91,7 @@ func (m model) handleVimKey(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 		m.vim.commandKeys = append(vimCopyKeys(m.vim.commandKeys), msg)
 	}
 	next, cmd, handled := m.handleVimEdit(msg)
-	if m.vim.normal && !next.vim.normal {
+	if m.vim.normal && !next.vim.normal && !next.vim.replaceMode {
 		base := next.vimSnapshot()
 		next.vim.insertBase = &base
 		next.vim.insertRepeat, next.vim.insertEntry = 1, key

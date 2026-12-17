@@ -3034,6 +3034,7 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.vimTextareaEditor() {
 		next, cmd, handled := m.handleVimKey(msg)
 		if handled {
+			next.revealVimCursorLine()
 			return next, cmd
 		}
 		m = next
@@ -3237,6 +3238,7 @@ func (m model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// empty row at the bottom. Decrement the internal viewport YOffset directly.
 		textareaScrollUp(&m.input, 1)
 	}
+	m.revealVimCursorLine()
 	return m, cmd
 }
 
@@ -3994,18 +3996,20 @@ func textareaVisualPosition(ta textarea.Model, offset int) (row, column int) {
 	// The probe shares ta's viewport pointer; only change its cursor fields so
 	// measuring a token cannot scroll the live textarea.
 	setTextareaLogicalCursor(&probe, offset)
-	logicalRow, _ := textareaCursor(probe)
-	lineInfo := probe.LineInfo()
-	row = lineInfo.RowOffset
-	lines := strings.Split(ta.Value(), "\n")
-	lineStart := 0
-	for i := 0; i < logicalRow && i < len(lines); i++ {
-		lineProbe := ta
-		setTextareaLogicalCursor(&lineProbe, lineStart)
-		row += lineProbe.LineInfo().Height
-		lineStart += len([]rune(lines[i])) + 1
+	info := probe.LineInfo()
+	return textareaLineStartRow(probe) + info.RowOffset, info.CharOffset
+}
+
+func textareaLineStartRow(ta textarea.Model) int {
+	row := 0
+	for i := 0; i < ta.Line(); i++ {
+		probe := ta
+		if !setTextareaCursorOffsetRaw(&probe, i, 0) {
+			break
+		}
+		row += probe.LineInfo().Height
 	}
-	return row, lineInfo.CharOffset
+	return row
 }
 
 func setTextareaLogicalCursor(ta *textarea.Model, offset int) {
@@ -4297,6 +4301,8 @@ func (m model) renderFooter() string {
 				text = "VISUAL LINE  d/c/y selection  esc normal  " + bindings
 			case m.vim.visual:
 				text = "VISUAL  d/c/y selection  esc normal  " + bindings
+			case m.vim.replaceMode:
+				text = "REPLACE  esc normal  " + bindings
 			case m.vim.normal:
 				text = "NORMAL  i/a insert  h/j/k/l move  esc cancel  " + bindings
 			default:
@@ -4334,7 +4340,11 @@ func (m model) renderFooter() string {
 					text = label + "  d/c/y selection  esc normal  ctrl+s submit  shift+tab mode  pgup/pgdn scroll"
 				}
 			} else {
-				text = "INSERT  " + text
+				label := "INSERT"
+				if m.vim.replaceMode {
+					label = "REPLACE"
+				}
+				text = label + "  " + text
 				if !m.mentionPicker.open {
 					text = strings.Replace(text, "esc cancel", "esc normal", 1)
 				}
@@ -6208,6 +6218,7 @@ func (m model) recalcLayout() model {
 	}
 	m.title.Width = m.titleWidth()
 	m.input.SetHeight(inputH)
+	m.revealVimCursorLine()
 	m.conv.Width = convW
 	m.updateConv()
 	m.setConvHeight(convH)

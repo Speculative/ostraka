@@ -60,7 +60,7 @@ func (m model) mentionSourceItems() []models.Item {
 // multiline input, soft wrapping, Unicode, and edits in the middle of a
 // buffer without trying to maintain a second cursor model.
 func (m *model) refreshMentionPicker() {
-	if m.mode != modeCompose || m.editingProject {
+	if m.mode != modeCompose || m.editingProject || m.vim.replaceMode {
 		m.closeMentionPicker()
 		return
 	}

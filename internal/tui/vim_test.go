@@ -30,6 +30,8 @@ func vimTestKeys(m model, keys ...string) model {
 			msg = tea.KeyMsg{Type: tea.KeyEsc}
 		case "enter":
 			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		case "backspace":
+			msg = tea.KeyMsg{Type: tea.KeyBackspace}
 		}
 		next, _ := m.handleInputKey(msg)
 		m = next.(model)
@@ -432,5 +434,134 @@ func TestVimWrappedRowsDifferFromLogicalLines(t *testing.T) {
 	p := textareaCursorOffset(displayed.input)
 	if p <= 1 || p >= 28 {
 		t.Fatalf("display-row gj cursor = %d, want inside wrapped first line", p)
+	}
+}
+
+func TestVimRevealsWrappedLogicalLineInBothDirections(t *testing.T) {
+	wrapped := "first middle last"
+	for _, tt := range []struct {
+		key    string
+		cursor int
+		offset int
+	}{
+		{"j", 0, 0},
+		{"k", len("above\n" + wrapped + "\n"), 3},
+	} {
+		m := vimTestModel("above\n"+wrapped+"\nbelow", tt.cursor)
+		m.input.SetWidth(7)
+		m.input.SetHeight(3)
+		_ = m.input.View()
+		textareaViewport(&m.input).SetYOffset(tt.offset)
+		m = vimTestKeys(m, tt.key)
+		if got := textareaViewport(&m.input).YOffset; got != 1 {
+			t.Errorf("%s: viewport offset = %d, want 1 to show all three rows", tt.key, got)
+		}
+	}
+}
+
+func TestVimWrappedLineTallerThanViewport(t *testing.T) {
+	m := vimTestModel("above\nfirst middle last\nbelow", 0)
+	m.input.SetWidth(7)
+	m.input.SetHeight(2)
+	m = vimTestKeys(m, "j", "$")
+	if got := textareaViewport(&m.input).YOffset; got != 2 {
+		t.Fatalf("end of wrapped line: viewport offset = %d, want 2", got)
+	}
+	m = vimTestKeys(m, "0")
+	if got := textareaViewport(&m.input).YOffset; got != 1 {
+		t.Fatalf("start of wrapped line: viewport offset = %d, want 1", got)
+	}
+}
+
+func TestVimReplaceMode(t *testing.T) {
+	m := vimTestModel("αbc\n12345", 1)
+	m = vimTestKeys(m, "R", "界", "x", "backspace")
+	if got := m.input.Value(); got != "α界c\n12345" {
+		t.Fatalf("Backspace in Replace mode = %q", got)
+	}
+	m = vimTestKeys(m, "xyz", "esc")
+	if got := m.input.Value(); got != "α界xyz\n12345" || !m.vim.normal || m.vim.replaceMode {
+		t.Fatalf("Replace through line end = %q, state %+v", got, m.vim)
+	}
+	m = vimTestKeys(m, "j", "0", ".")
+	if got := m.input.Value(); got != "α界xyz\n界xyz5" {
+		t.Fatalf("repeated replacement = %q", got)
+	}
+	m = vimTestKeys(m, "u", "u")
+	if got := m.input.Value(); got != "αbc\n12345" || textareaCursorOffset(m.input) != 1 {
+		t.Fatalf("undo replacement = %q, cursor %d", got, textareaCursorOffset(m.input))
+	}
+}
+
+func TestVimReplaceModeTitle(t *testing.T) {
+	m := newModel(nil, nil, nil)
+	m.mode = modeTitle
+	m.title.SetValue("abc")
+	m.title.SetCursor(1)
+	m.vim.normal = true
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune{'R'}},
+		{Type: tea.KeySpace, Runes: []rune{' '}},
+		{Type: tea.KeyEsc},
+	} {
+		next, _ := m.handleTitleKey(key)
+		m = next.(model)
+	}
+	if got := m.title.Value(); got != "a c" || !m.vim.normal {
+		t.Fatalf("title replacement = %q, normal = %t", got, m.vim.normal)
+	}
+}
+
+func TestVimReplaceKeepsWrappedComposerViewport(t *testing.T) {
+	m := vimTestModel("", 0)
+	m.width, m.height = 40, 30
+	m = m.recalcLayout()
+	width := m.input.Width()
+	text := strings.Repeat("above\n", inputMaxHeight) + strings.Repeat("x", width+2) + "\nbelow"
+	m.input.SetValue(text)
+	m = m.recalcLayout()
+	cursor := len(strings.Repeat("above\n", inputMaxHeight)) + width
+	setTextareaCursorOffset(&m.input, cursor)
+	m = vimTestKeys(m, "R")
+	vp := textareaViewport(&m.input)
+	vp.SetYOffset(m.inputVisualLineCount() - m.input.Height())
+	beforeOffset := vp.YOffset
+	beforeHeight := m.input.Height()
+
+	m = vimTestKeys(m, "y")
+	if got := m.input.Height(); got != beforeHeight {
+		t.Errorf("composer height after same-width replacement = %d, want %d", got, beforeHeight)
+	}
+	if got := textareaViewport(&m.input).YOffset; got != beforeOffset {
+		t.Errorf("composer offset after same-width replacement = %d, want %d", got, beforeOffset)
+	}
+	if view := ansi.Strip(m.turnTextareaView()); !strings.Contains(view, "below") {
+		t.Errorf("replacement hid the final visible row: %q", view)
+	}
+}
+
+func TestVimReplaceResizesComposerAtWrapBoundary(t *testing.T) {
+	m := vimTestModel("", 0)
+	m.width, m.height = 40, 30
+	m = m.recalcLayout()
+	width := m.input.Width()
+	m.input.SetValue("above\n" + strings.Repeat("x", width-1))
+	m = m.recalcLayout()
+	setTextareaCursorOffset(&m.input, len([]rune(m.input.Value()))-1)
+	initialHeight := m.input.Height()
+
+	m = vimTestKeys(m, "R", "界")
+	if got := m.input.Height(); got != initialHeight+1 {
+		t.Errorf("composer height after adding a wrapped row = %d, want %d", got, initialHeight+1)
+	}
+	if got := textareaViewport(&m.input).YOffset; got != 0 {
+		t.Errorf("composer offset after growth = %d, want 0", got)
+	}
+	m = vimTestKeys(m, "backspace")
+	if got := m.input.Height(); got != initialHeight {
+		t.Errorf("composer height after restoring text = %d, want %d", got, initialHeight)
+	}
+	if got := textareaViewport(&m.input).YOffset; got != 0 {
+		t.Errorf("composer offset after shrinkage = %d, want 0", got)
 	}
 }

@@ -16,7 +16,7 @@ func (m model) turnTextareaView() string {
 	if !m.vimTextareaEditor() {
 		return m.input.View()
 	}
-	if m.vim.normal {
+	if m.vim.normal || m.vim.replaceMode {
 		view := m.input.View()
 		if m.vim.visual {
 			return m.vimSelectionView(view)
@@ -85,4 +85,26 @@ func (m model) vimSelectionView(view string) string {
 		lines[i] = ansi.Cut(lines[i], 0, left) + ansiReset + span + ansiReset + ansi.Cut(lines[i], right, lipgloss.Width(lines[i]))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// Keep a wrapped logical line in view when it fits. For longer lines, keep
+// the cursor visible and use as much of the viewport for that line as possible.
+func (m *model) revealVimCursorLine() {
+	if !m.vimTextareaEditor() || (!m.vim.normal && !m.vim.replaceMode) {
+		return
+	}
+	info := m.input.LineInfo()
+	start := textareaLineStartRow(m.input)
+	height := m.input.Height()
+	end := start + info.Height
+	row := start + info.RowOffset
+	low, high := end-height, start
+	if m.vim.replaceMode {
+		low, high = row-height+1, row
+	} else if info.Height > height {
+		low, high = max(start, row-height+1), min(end-height, row)
+	}
+	vp := textareaViewport(&m.input)
+	maxOffset := max(0, m.inputVisualLineCount()-height)
+	vp.SetYOffset(min(maxOffset, max(0, min(max(vp.YOffset, low), high))))
 }

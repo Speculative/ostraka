@@ -93,7 +93,7 @@ func (m model) handleVimEdit(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 				key = "d"
 			}
 			return m.vimApplyRange(before, r, a, b, key, line)
-		case "i", "a", "I", "A", "o", "O", "p", "P", "r", "s", "S", "D", "C", "u", "ctrl+r":
+		case "i", "a", "I", "A", "o", "O", "p", "P", "r", "R", "s", "S", "D", "C", "u", "ctrl+r":
 			m.vim.clearPending()
 			return m, nil, true
 		}
@@ -148,6 +148,12 @@ func (m model) handleVimEdit(msg tea.KeyMsg) (model, tea.Cmd, bool) {
 			return m.vimRestore(m.vimSnapshot())
 		case "d", "c", "y":
 			m.vim.operator, m.vim.operatorCount, m.vim.count = key, n, 0
+			return m, nil, true
+		case "R":
+			m.vim.normal, m.vim.replaceMode = false, true
+			m.vim.insertBefore = &before
+			m.vim.clearPending()
+			setTextareaCursorOffset(&m.input, p)
 			return m, nil, true
 		case "r":
 			m.vim.pending = "replace"
