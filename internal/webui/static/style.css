@@ -1828,6 +1828,9 @@ details.trace-block {
 .message > details.trace-block pre {
   margin-bottom: 0;
 }
+.timeline > details.trace-block pre {
+  max-height: 18rem;
+}
 
 /* Shared custom selector: field geometry with the design system's Menu. */
 .select-control {

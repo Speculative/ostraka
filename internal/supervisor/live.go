@@ -171,6 +171,12 @@ func (l *liveLog) snapshot() []byte {
 	return []byte(liveStartPrefix + l.startedAt.Format(time.RFC3339Nano) + "\n" + l.buf.String())
 }
 
+func (l *liveLog) content() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 // clear removes the log. Called when a dispatch ends, whichever way it ended:
 // a leftover file would show a finished run as though it were still going.
 func (l *liveLog) clear() {

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,6 +47,36 @@ func TestParseStreamLineReturnsResult(t *testing.T) {
 	}
 	if got.SessionID != "abc-123" || got.NumTurns != 4 || got.Result != "done" {
 		t.Errorf("got %+v", got)
+	}
+}
+
+func TestClaudeTurnRecoversResultWithoutTrailingStreamText(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell script")
+	}
+	for _, tc := range []struct {
+		name    string
+		stream  string
+		want    string
+		wantErr bool
+	}{
+		{"result only", `{"type":"result","subtype":"success","result":"Answer from the result."}`, "Answer from the result.", false},
+		{"streamed answer", `{"type":"assistant","message":{"content":[{"type":"text","text":"Answer from the stream."}]}}
+{"type":"result","subtype":"success","result":"Answer from the result."}`, "Answer from the stream.", false},
+		{"failed result", `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Provider error."}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "claude")
+			script := "#!/bin/sh\ncat <<'STREAM'\n" + tc.stream + "\nSTREAM\n"
+			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			h := &claudeHarness{bin: bin}
+			got, err := h.RunTurn(context.Background(), "prompt", "", "", "", nil)
+			if (err != nil) != tc.wantErr || got.TrailingText != tc.want {
+				t.Fatalf("trailing text = %q, error = %v", got.TrailingText, err)
+			}
+		})
 	}
 }
 

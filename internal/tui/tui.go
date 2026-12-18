@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/Speculative/ostraka/internal/models"
@@ -5595,6 +5596,7 @@ func (m *model) updateConv() {
 			sb.WriteString("\n\n" + renderContent(live, w))
 		}
 	}
+	interruptedTracePending := false
 	for _, event := range events {
 		if !liveStartedAt.IsZero() && event.time.After(liveStartedAt) {
 			appendLive()
@@ -5632,19 +5634,17 @@ func (m *model) updateConv() {
 		case conversationActivity:
 			if event.activity.Type == store.ActivityAgentEndedWithoutFinalResponse {
 				sb.WriteString("\n\n" + turnRule + "\n" +
-					renderAgentEndedWithoutResponse(event.activity.Timestamp, event.activity.Result, w))
+					renderAgentRunOutcome(event.activity.Timestamp, event.activity.Result))
 				break
 			}
 			if event.activity.Type == store.ActivityAgentInterrupted {
-				// A retained standalone trace is the expandable record for this
-				// interruption. Keep the activity as a fallback marker only when
-				// there is no trace to select (for example, the provider emitted
-				// no output at all).
-				if hasStandaloneInterruptedTrace(partials) {
+				// Each interrupted trace accounts for one interruption.
+				if interruptedTracePending {
+					interruptedTracePending = false
 					break
 				}
 				sb.WriteString("\n\n" + turnRule + "\n" +
-					renderAgentEndedWithoutResponse(event.activity.Timestamp, "interrupted", w))
+					renderAgentRunOutcome(event.activity.Timestamp, "interrupted"))
 				break
 			}
 			if event.activity.Type == store.ActivityAgentSessionStarted {
@@ -5682,14 +5682,20 @@ func (m *model) updateConv() {
 			sb.WriteString(fmt.Sprintf("\n\n%s\nactivity  ·  %s  ·  %s [%s]",
 				turnRule, activityType, title, status))
 		case conversationPartial:
+			if event.partial.Status == "interrupted" {
+				interruptedTracePending = true
+			}
 			parts := []conversationPart{{content: renderStandalonePartialHeader(event.partial), actor: models.ActorAgent}}
-			if m.traceExpanded[traceSelectionKey(item.ID, event)] {
+			content := strings.TrimSpace(event.partial.Content)
+			if !m.traceExpanded[traceSelectionKey(item.ID, event)] {
+				content = standaloneTracePreview(content)
+			}
+			if content != "" {
 				parts = append(parts, conversationPart{
-					content: renderContent(event.partial.Content, w),
+					content: renderContent(content, w),
 					muted:   true,
 				})
 			}
-			parts = append(parts, conversationPart{content: agentEndedWithoutResponse})
 			selected := conversationSelectionKey(event) == selectedKey
 			partialContent := renderConversationParts(parts, selected, w)
 			partial := turnRule + "\n" + partialContent
@@ -5885,30 +5891,44 @@ func renderStandalonePartialHeader(partial models.PartialTrace) string {
 	if !partial.Timestamp.IsZero() {
 		header += "  ·  " + partial.Timestamp.Format("2006-01-02 15:04")
 	}
-	header += "  ·  " + partialStatus(partial)
+	header += "  ·  " + partialStatus(partial) + "  ·  progress"
 	return header
 }
 
-func renderAgentEndedWithoutResponse(timestamp time.Time, status string, width int) string {
+func renderAgentRunOutcome(timestamp time.Time, status string) string {
 	header := string(models.ActorAgent)
 	if !timestamp.IsZero() {
 		header += "  ·  " + timestamp.Format("2006-01-02 15:04")
 	}
-	if status != "" {
+	switch status {
+	case "completed":
+		header += "  ·  completed with no output"
+	case "failed", "interrupted":
 		header += "  ·  " + status
+	default:
+		header += "  ·  no output recorded"
 	}
-	return renderActorHeader(header, models.ActorAgent) + "\n\n" + renderMarkdown(agentEndedWithoutResponse, width)
+	return renderActorHeader(header, models.ActorAgent)
 }
 
-const agentEndedWithoutResponse = "(agent ended without a response)"
-
-func hasStandaloneInterruptedTrace(partials []models.PartialTrace) bool {
-	for _, partial := range partials {
-		if partial.TurnTimestamp.IsZero() && partialStatus(partial) == "interrupted" {
-			return true
+// Show the closing output without filling the conversation with a long trace.
+func standaloneTracePreview(content string) string {
+	const maxBytes, maxLines = 1200, 8
+	start, lines := len(content), 1
+	for start > 0 && len(content)-start < maxBytes {
+		r, size := utf8.DecodeLastRuneInString(content[:start])
+		if r == '\n' {
+			if lines == maxLines {
+				break
+			}
+			lines++
 		}
+		start -= size
 	}
-	return false
+	if start == 0 {
+		return content
+	}
+	return "…\n\n" + content[start:]
 }
 
 func renderConversationParts(parts []conversationPart, selected bool, width int) string {

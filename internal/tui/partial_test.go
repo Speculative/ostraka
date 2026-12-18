@@ -14,7 +14,7 @@ import (
 	"github.com/Speculative/ostraka/internal/store"
 )
 
-func TestPartialTraceIsCollapsedAndCanBeSelectedAndShown(t *testing.T) {
+func TestStandaloneTraceShowsRecentProgressAndCanBeExpanded(t *testing.T) {
 	s, err := store.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +28,7 @@ func TestPartialTraceIsCollapsedAndCanBeSelectedAndShown(t *testing.T) {
 		ID:        "trace-1",
 		Timestamp: traceAt,
 		Status:    "interrupted",
-		Content:   "secret partial provider output",
+		Content:   "early provider output\n" + strings.Repeat("tool progress\n", 8) + "last provider output",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -39,12 +39,11 @@ func TestPartialTraceIsCollapsedAndCanBeSelectedAndShown(t *testing.T) {
 	m.conv.Width = 80
 	m.conv.Height = 20
 	m.updateConv()
-	collapsed := ansi.Strip(m.conv.View())
-	header := "agent  ·  " + traceAt.Format("2006-01-02 15:04") + "  ·  interrupted"
-	if !containsTurnWithBody(collapsed, header, agentEndedWithoutResponse) ||
-		strings.Contains(collapsed, "partial response") || strings.Contains(collapsed, "collapsed") ||
-		strings.Contains(collapsed, "expanded") || strings.Contains(collapsed, "secret partial provider output") {
-		t.Fatalf("collapsed trace view = %q", collapsed)
+	header := "agent  ·  " + traceAt.Format("2006-01-02 15:04") + "  ·  interrupted  ·  progress"
+	preview := ansi.Strip(m.conv.View())
+	if !strings.Contains(preview, header) || !strings.Contains(preview, "last provider output") ||
+		strings.Contains(preview, "early provider output") || strings.Contains(preview, "(agent ended without a response)") {
+		t.Fatalf("standalone trace preview = %q", preview)
 	}
 
 	next, _ := m.handleNavKey(tea.KeyMsg{Type: tea.KeyRight})
@@ -55,23 +54,19 @@ func TestPartialTraceIsCollapsedAndCanBeSelectedAndShown(t *testing.T) {
 	next, _ = m.handleNavKey(tea.KeyMsg{Type: tea.KeySpace})
 	m = next.(model)
 	expanded := ansi.Strip(m.conv.View())
-	if !strings.Contains(expanded, agentEndedWithoutResponse) ||
-		!strings.Contains(expanded, "secret partial provider output") ||
-		strings.Contains(expanded, "partial response") || strings.Contains(expanded, "collapsed") ||
-		strings.Contains(expanded, "expanded") {
+	if !strings.Contains(expanded, "early provider output") || !strings.Contains(expanded, "last provider output") {
 		t.Fatalf("expanded trace view = %q", expanded)
 	}
 
 	next, _ = m.handleNavKey(tea.KeyMsg{Type: tea.KeySpace})
 	m = next.(model)
-	collapsed = ansi.Strip(m.conv.View())
-	if strings.Contains(collapsed, "secret partial provider output") || strings.Contains(collapsed, "partial response") ||
-		strings.Contains(collapsed, "collapsed") || strings.Contains(collapsed, "expanded") {
-		t.Fatalf("re-collapsed trace view = %q", collapsed)
+	preview = ansi.Strip(m.conv.View())
+	if strings.Contains(preview, "early provider output") || !strings.Contains(preview, "last provider output") {
+		t.Fatalf("restored trace preview = %q", preview)
 	}
 }
 
-func TestInterruptedActivityRendersAsAnActivityLine(t *testing.T) {
+func TestSilentInterruptionIsVisibleAfterAnEarlierTrace(t *testing.T) {
 	s, err := store.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -81,12 +76,21 @@ func TestInterruptedActivityRendersAsAnActivityLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	interruptedAt := time.Now().UTC()
-	if err := s.AddActivity(item.ID, models.Activity{
-		Type:      store.ActivityAgentInterrupted,
-		Actor:     models.ActorAgent,
-		Timestamp: interruptedAt,
+	if err := s.AppendPartialTrace(item.ID, models.PartialTrace{
+		Timestamp: interruptedAt.Add(-2 * time.Minute),
+		Status:    "interrupted",
+		Content:   "Earlier progress",
 	}); err != nil {
 		t.Fatal(err)
+	}
+	for _, at := range []time.Time{interruptedAt.Add(-time.Minute), interruptedAt} {
+		if err := s.AddActivity(item.ID, models.Activity{
+			Type:      store.ActivityAgentInterrupted,
+			Actor:     models.ActorAgent,
+			Timestamp: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	m := newModel(s, nil, nil)
 	m.items = []models.Item{item}
@@ -96,7 +100,7 @@ func TestInterruptedActivityRendersAsAnActivityLine(t *testing.T) {
 	m.updateConv()
 	view := ansi.Strip(m.conv.View())
 	header := "agent  ·  " + interruptedAt.Format("2006-01-02 15:04") + "  ·  interrupted"
-	if !containsTurnWithBody(view, header, agentEndedWithoutResponse) {
+	if !strings.Contains(view, header) || strings.Count(view, "  ·  interrupted") != 2 {
 		t.Fatalf("conversation omitted interruption: %q", ansi.Strip(m.conv.View()))
 	}
 }
@@ -185,17 +189,7 @@ func TestMutationActivitiesRenderTheirSubjectsAndChanges(t *testing.T) {
 	}
 }
 
-func containsTurnWithBody(view, header, body string) bool {
-	lines := strings.Split(view, "\n")
-	for i := 0; i+2 < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == header && strings.TrimSpace(lines[i+1]) == "" && strings.TrimSpace(lines[i+2]) == body {
-			return true
-		}
-	}
-	return false
-}
-
-func TestNoFinalResponseActivityRendersTheEndedMarker(t *testing.T) {
+func TestNoFinalResponseActivityShowsRunOutcome(t *testing.T) {
 	s, err := store.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +201,7 @@ func TestNoFinalResponseActivityRendersTheEndedMarker(t *testing.T) {
 	if err := s.AddActivity(item.ID, models.Activity{
 		Type:      store.ActivityAgentEndedWithoutFinalResponse,
 		Actor:     models.ActorAgent,
-		Result:    "failed",
+		Result:    "completed",
 		Timestamp: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
@@ -218,7 +212,7 @@ func TestNoFinalResponseActivityRendersTheEndedMarker(t *testing.T) {
 	m.conv.Width = 80
 	m.conv.Height = 20
 	m.updateConv()
-	if view := ansi.Strip(m.conv.View()); !strings.Contains(view, "agent  ·  ") || !strings.Contains(view, agentEndedWithoutResponse) {
+	if view := ansi.Strip(m.conv.View()); !strings.Contains(view, "agent  ·  ") || !strings.Contains(view, "completed with no output") {
 		t.Fatalf("conversation omitted no-final-response marker: %q", view)
 	}
 }
@@ -262,7 +256,7 @@ func TestSpaceExpandsTraceAttachedToSelectedTurn(t *testing.T) {
 		t.Fatalf("attached trace did not expand: %q", ansi.Strip(m.conv.View()))
 	}
 	view := ansi.Strip(m.conv.View())
-	if strings.Contains(view, agentEndedWithoutResponse) {
+	if strings.Contains(view, "(agent ended without a response)") {
 		t.Fatalf("normal completed turn was labeled as an ended response: %q", view)
 	}
 	if !strings.Contains(view, "agent  ·  "+turnAt.Format("2006-01-02 15:04")+"  ·  completed") ||

@@ -996,7 +996,7 @@ func (s *Supervisor) dispatch(msg enqueueMsg) {
 	workerOutcome := "interrupted"
 	defer func() {
 		if runStarted {
-			s.retainPartialTrace(msg.itemID, beforeTurns, startedAt, partialStatus, ReadLive(s.root, msg.itemID))
+			s.retainPartialTrace(msg.itemID, beforeTurns, startedAt, partialStatus, live.content())
 		}
 		live.clear()
 		defer s.setBusy(msg.itemID, false)

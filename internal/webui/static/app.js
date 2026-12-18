@@ -862,8 +862,8 @@
         timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <
           100,
       top = timeline.scrollTop;
-    const open = new Set(
-      $$("details[open]", timeline).map((n) => n.dataset.key),
+    const traceOpen = new Map(
+      $$("details[data-key]", timeline).map((n) => [n.dataset.key, n.open]),
     );
     timeline.replaceChildren();
     timeline.dataset.fingerprint = fingerprint;
@@ -902,10 +902,10 @@
       if (reply) reply.traces.push(p);
       else events.push({ time: p.timestamp, type: "partial", p });
     });
-    const retainedTrace = (partial) => {
+    const retainedTrace = (partial, standalone = false) => {
       const details = el("details", "trace-block");
       details.dataset.key = partial.id;
-      details.open = open.has(partial.id);
+      details.open = traceOpen.get(partial.id) ?? standalone;
       return append(
         details,
         el(
@@ -940,19 +940,20 @@
           card.insertBefore(retainedTrace(partial), $(".markdown", card));
         timeline.append(card);
       } else if (event.type === "partial") {
-        timeline.append(retainedTrace(event.p));
+        timeline.append(retainedTrace(event.p, true));
       } else {
         const a = event.a,
           node = el("div", "activity");
         if (a.child_id)
           node.append(link(a.child_id, a.child_title || a.child_id));
+        let label = `${a.type.replaceAll(".", " · ").replaceAll("_", " ")}${a.result ? ` · ${a.result}` : ""}`;
+        if (a.type === "agent.ended_without_final_response") {
+          label = a.result === "completed" ? "Agent completed with no output" :
+            a.result === "failed" ? "Agent run failed" : "No agent output recorded";
+        }
         append(
           node,
-          el(
-            "span",
-            "",
-            `${a.type.replaceAll(".", " · ").replaceAll("_", " ")}${a.result ? ` · ${a.result}` : ""}`,
-          ),
+          el("span", "", label),
           el("span", "muted", ` · ${date(a.timestamp)}`),
         );
         timeline.append(node);

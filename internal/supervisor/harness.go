@@ -180,6 +180,7 @@ func (h *claudeHarness) Interrupt() error {
 }
 
 type claudeJSONResult struct {
+	Subtype      string                      `json:"subtype"`
 	Result       string                      `json:"result"`
 	SessionID    string                      `json:"session_id"`
 	TotalCostUSD float64                     `json:"total_cost_usd"`
@@ -328,6 +329,11 @@ func (h *claudeHarness) RunTurn(ctx context.Context, prompt, sessionID, model, e
 	}
 	if result.IsError {
 		return result, fmt.Errorf("claude: turn failed: %s", turnErrorText(result))
+	}
+	// A successful result can carry the closing answer even when no complete
+	// assistant text block survived the stream's reply-boundary checks.
+	if raw.Subtype == "success" && result.TrailingText == "" {
+		result.TrailingText = strings.TrimSpace(raw.Result)
 	}
 	return result, nil
 }

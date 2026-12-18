@@ -51,6 +51,7 @@ const calls = [],
   saved = {},
   source = {};
 let retainedPartials = [];
+let retainedActivities = [];
 let dispatchRunning = false;
 let sessionSelection = {
   provider: "codex",
@@ -84,7 +85,7 @@ w.fetch = async (path, options) => {
       draft: saved[id] || "",
       body_html: "<p>Opening <strong>context</strong></p>",
       turns_html: ["<p>Hello</p>"],
-      activities: [],
+      activities: retainedActivities,
       partials: retainedPartials,
       live: "Progress text",
       live_active: true,
@@ -267,6 +268,12 @@ const input = (node, value) => {
   );
   // Retained progress belongs to its explicitly linked agent reply. Runs with
   // no reply (or a missing target) remain readable standalone entries.
+  retainedActivities = [{
+    id: "silent-completion",
+    type: "agent.ended_without_final_response",
+    timestamp: now,
+    result: "completed",
+  }];
   retainedPartials = [
     {
       id: "linked",
@@ -311,16 +318,22 @@ const input = (node, value) => {
   assert.equal(linked.querySelector("script"), null);
   assert.equal(d.querySelectorAll(".message > details.trace-block").length, 2);
   assert.equal(d.querySelectorAll(".timeline > details.trace-block").length, 2);
+  assert.match(d.querySelector(".timeline").textContent, /Agent completed with no output/);
+  const interrupted = d.querySelector('details[data-key="interrupted"]');
+  assert.equal(interrupted.open, true);
+  interrupted.open = false;
   linked.open = true;
   retainedPartials[0].content = "Updated capture";
   source.change();
   await wait(280);
   assert.equal(d.querySelector('details[data-key="linked"]').open, true);
+  assert.equal(d.querySelector('details[data-key="interrupted"]').open, false);
   assert.equal(
     d.querySelector('details[data-key="linked"] .trace').textContent,
     "Updated capture",
   );
   retainedPartials = [];
+  retainedActivities = [];
   source.change();
   await wait(280);
   source.open();
